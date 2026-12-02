@@ -346,3 +346,53 @@ fn options_config(args: &[&str], config: Option<&str>) -> (String, Opts) {
     let options = startup_options(&command, &parsed).unwrap();
     (command, options)
 }
+
+#[test]
+fn upstream_commands_and_flags_are_cross_platform_and_error_cleanly_until_implemented() {
+    for cmd in [
+        "check-spec",
+        "bench-spec",
+        "bench-turbo",
+        "check-loopcd",
+        "calibrate-loopcd",
+        "diag-mechinterp",
+    ] {
+        let parsed = layers(&[cmd], &[], None);
+        assert_eq!(parsed.command.as_str(), cmd);
+        let res = validate(cmd, &parsed);
+        if Backend::current() == Backend::Metal {
+            assert_eq!(res, Ok(()), "{cmd} should be accepted on Metal");
+        } else {
+            assert_eq!(
+                res,
+                Err(UsageError::NotYetImplementedOnBackend {
+                    feature: cmd.into(),
+                    backend: Backend::current().name(),
+                }),
+                "{cmd} should report NotYetImplementedOnBackend on non-Metal"
+            );
+        }
+    }
+    for (flag, argv) in [
+        ("--turbo", &["run", "--turbo", "ws3p"][..]),
+        ("--think-compress", &["run", "--think-compress", "5.0"][..]),
+        ("--dn-q4-wht", &["run", "--dn-q4-wht"][..]),
+        ("--ws-patch", &["run", "--ws-patch", "foo.ipatch"][..]),
+        ("--n-pass", &["run", "--n-pass", "2"][..]),
+    ] {
+        let parsed = layers(argv, &[], None);
+        let res = validate("run", &parsed);
+        if Backend::current() == Backend::Metal {
+            assert_eq!(res, Ok(()), "{flag} should be accepted on Metal");
+        } else {
+            assert_eq!(
+                res,
+                Err(UsageError::NotYetImplementedOnBackend {
+                    feature: flag.into(),
+                    backend: Backend::current().name(),
+                }),
+                "{flag} should report NotYetImplementedOnBackend on non-Metal"
+            );
+        }
+    }
+}

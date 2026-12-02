@@ -79,6 +79,16 @@ pub(crate) fn validate(command: &str, parsed: &startup::Parsed) -> std::result::
     use startup::UsageError;
     let c = &parsed.startup;
     let backend = startup::Backend::current();
+    if matches!(
+        command,
+        "check-spec" | "bench-spec" | "bench-turbo" | "check-loopcd" | "calibrate-loopcd" | "diag-mechinterp"
+    ) && backend != startup::Backend::Metal
+    {
+        return Err(UsageError::NotYetImplementedOnBackend {
+            feature: command.into(),
+            backend: backend.name(),
+        });
+    }
     for (setting, commands, names) in COMMAND_SETTINGS {
         if !commands.contains(&command) && parsed.origin(setting) == Some(startup::Origin::Cli) {
             return Err(UsageError::CommandScope { flag: UsageError::flag(setting), commands: names });
@@ -641,6 +651,17 @@ pub(crate) fn main() -> Result<()> {
             return policy::run(args);
         }
         startup::Command::Cartridge(_) => unreachable!("handled above"),
+        startup::Command::CheckSpec
+        | startup::Command::BenchSpec
+        | startup::Command::BenchTurbo
+        | startup::Command::CheckLoopcd
+        | startup::Command::CalibrateLoopcd
+        | startup::Command::DiagMechinterp => {
+            return Err(eyre::eyre!(
+                "`{command}` dispatch on {} is pending command-body wiring",
+                backend.name()
+            ));
+        }
         #[cfg(all(target_os = "linux", feature = "rocm"))]
         startup::Command::Multistream(args) => {
             return gpu::run_multistream(args.into(), &options).map_err(enrich_gpu_error);
