@@ -147,6 +147,15 @@ def run_one_polytoken_task(
             f"polytoken exec --accept-license-terms --model '{pt_model}' --max-tool-turns {max_turns} "
             "--print-session-logs < /tmp/bench_prompt.txt"
         )
+        # 2b. Record base HEAD SHA before agent runs (agent may git-commit its work!)
+        base_sha_res = subprocess.run(
+            ["docker", "exec", cname, "bash", "-lc", "cd /app && git config --global --add safe.directory /app && git rev-parse HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        base_sha = base_sha_res.stdout.strip() or "HEAD"
+
         ag_res = subprocess.run(
             ["docker", "exec", cname, "bash", "-lc", agent_cmd],
             timeout=timeout_s,
@@ -159,11 +168,11 @@ def run_one_polytoken_task(
         if "AuthFailed" in ag_res.stderr or "provider auth failed" in ag_res.stderr:
             raise RuntimeError("polytoken AuthFailed (re-authenticate host codex profile)")
 
-        # 3. Extract git diff (including untracked files) to artifacts/model.patch
+        # 3. Extract git diff vs base_sha (captures both committed AND uncommitted/untracked changes)
         diff_res = subprocess.run(
             [
                 "docker", "exec", cname, "bash", "-lc",
-                "cd /app && git add -A && git diff --cached --binary HEAD",
+                f"cd /app && git config --global --add safe.directory /app && git add -A && git diff --cached --binary {base_sha}",
             ],
             capture_output=True,
             timeout=120,

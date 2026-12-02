@@ -10,7 +10,7 @@ On macOS, build with `cargo build --release --locked`. On Linux, build inside th
 nix develop --command cargo build --release --locked
 ```
 
-Default features enable everything available for your platform (Metal on macOS; ROCm, IQ3/IQ2/Q4 support, the Messages HTTP server with vision, and cartridges on Linux). If you only want a single backend or subset of features, pass `--no-default-features --features <list>` (for example, `--no-default-features --features metal`, `--no-default-features --features rocm-iq3`, or `--no-default-features --features cuda,serve`). The IQ3 quant ROCm path is by far the most optimized and complete at present in this runtime, due to that being the best configuration for my GPU, a Radeon 9070XT, and not having a personal Mac to iterate on the Metal runtime to build on top of her work further.
+Default features enable everything available for your platform (Metal on macOS; ROCm, IQ3/IQ2/Q4 support, the Messages HTTP server with vision, and cartridges on Linux). If you only want a single backend or subset of features, pass `--no-default-features --features <list>` (for example, `--no-default-features --features metal`, `--no-default-features --features rocm-iq3`, or `--no-default-features --features cuda,serve`). The IQ3 quant ROCm path is by far the most optimized and complete at present in this runtime, due to that being the best configuration for my GPU, a Radeon 9070XT, and not having a personal Mac to iterate on the Metal runtime to build on top of their work further.
 
 Once it builds, you can start an interactive conversation (omitting `--model` selects a checkpoint automatically based on your free VRAM):
 
