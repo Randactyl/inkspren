@@ -144,6 +144,113 @@ def parse_serve_logs() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     return retires, ticks
 
 
+def _iso_to_epoch_s(s: str | None) -> float | None:
+    if not s:
+        return None
+    try:
+        return datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
+    except Exception:
+        return None
+
+
+def parse_hosted_agent_turns() -> dict[str, list[dict[str, Any]]]:
+    """Extract per-turn LLM API (context_tokens, tok/s) excluding tool execution time
+    for GPT-6 Luna and DeepSeek V4.1 Flash Flex from Harbor pi sessions & SWE-bench Verified trajs."""
+    out: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    harbor_root = Path.home() / ".cache" / "inkspren-bench" / "harbor-jobs"
+    swe_root = Path.home() / ".cache" / "inkspren-bench" / "swebench-runs"
+
+    # 1. Harbor pi sessions (Terminal-Bench v2.1) — exact start (msg.timestamp ms) -> end (entry.timestamp ISO)
+    pi_jobs = [
+        ("GPT-6 Luna", "Terminal-Bench v2.1", "terminal_bench_v2_1_codex_gpt-6-luna_*"),
+        ("DeepSeek V4.1 Flash", "Terminal-Bench v2.1", "terminal_bench_v2_1_neuralwatt_deepseek-v4.1-flash-flex_*"),
+    ]
+    for model_lbl, suite_lbl, pat in pi_jobs:
+        for sf in sorted(harbor_root.glob(f"{pat}/*/agent/pi/sessions/*.jsonl")):
+            task_name = sf.parents[3].name.split("__")[0]
+            try:
+                lines = sf.read_text(encoding="utf-8", errors="ignore").splitlines()
+            except Exception:
+                continue
+            for ln in lines:
+                if not ln.strip():
+                    continue
+                try:
+                    ev = json.loads(ln)
+                except Exception:
+                    continue
+                if ev.get("type") != "message":
+                    continue
+                msg = ev.get("message") or {}
+                if msg.get("role") != "assistant":
+                    continue
+                usage = msg.get("usage") or {}
+                out_tok = int(usage.get("output") or 0)
+                tot_tok = int(usage.get("totalTokens") or 0)
+                if tot_tok <= 0:
+                    tot_tok = int(usage.get("input") or 0) + int(usage.get("cacheRead") or 0) + out_tok
+                start_ms = msg.get("timestamp")
+                end_s = _iso_to_epoch_s(ev.get("timestamp"))
+                if out_tok >= 20 and tot_tok > 0 and isinstance(start_ms, (int, float)) and end_s is not None:
+                    dt_s = end_s - (float(start_ms) / 1000.0)
+                    if 0.15 <= dt_s <= 1800.0:
+                        tps = out_tok / dt_s
+                        if 1.0 <= tps <= 400.0:
+                            out[model_lbl].append(
+                                {
+                                    "suite": suite_lbl,
+                                    "task": task_name,
+                                    "pos": tot_tok,
+                                    "gen": out_tok,
+                                    "decode_tok_s": tps,
+                                    "decode_s": dt_s,
+                                }
+                            )
+
+    # 2. mini-swe-agent SWE-bench Verified trajs — assistant.extra.timestamp - prev_msg.extra.timestamp
+    for tf in sorted(swe_root.glob("*/*/*.traj.json")):
+        try:
+            d = json.loads(tf.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        m_name = str(((d.get("info") or {}).get("config") or {}).get("model", {}).get("model_name", "")).lower()
+        if "luna" in m_name:
+            model_lbl = "GPT-6 Luna"
+        elif "deepseek-v4.1-flash" in m_name:
+            model_lbl = "DeepSeek V4.1 Flash"
+        else:
+            continue
+        task_name = str(d.get("instance_id") or tf.parent.name)
+        msgs = d.get("messages") or []
+        prev_ts: float | None = None
+        for m in msgs:
+            ex = m.get("extra") or {}
+            ts = ex.get("timestamp")
+            ts_f = float(ts) if isinstance(ts, (int, float)) else None
+            if m.get("role") == "assistant" and ts_f is not None and prev_ts is not None:
+                dt_s = ts_f - prev_ts
+                usage = ((ex.get("response") or {}).get("usage")) or {}
+                in_tok = int(usage.get("prompt_tokens") or usage.get("input_tokens") or 0)
+                out_tok = int(usage.get("completion_tokens") or usage.get("output_tokens") or 0)
+                tot_tok = int(usage.get("total_tokens") or (in_tok + out_tok))
+                if out_tok >= 20 and tot_tok > 0 and 0.15 <= dt_s <= 1800.0:
+                    tps = out_tok / dt_s
+                    if 1.0 <= tps <= 400.0:
+                        out[model_lbl].append(
+                            {
+                                "suite": "SWE-bench Verified",
+                                "task": task_name,
+                                "pos": tot_tok,
+                                "gen": out_tok,
+                                "decode_tok_s": tps,
+                                "decode_s": dt_s,
+                            }
+                        )
+            if ts_f is not None:
+                prev_ts = ts_f
+    return out
+
+
 def parse_eval_results() -> tuple[list[dict[str, Any]], dict[tuple[str, str], list[dict[str, Any]]]]:
     single_turn_pts: list[dict[str, Any]] = []
     by_model_suite: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
@@ -418,11 +525,12 @@ def svg_long_turn_timeline(ticks: list[dict[str, Any]]) -> str:
 
 def main() -> None:
     retires, ticks = parse_serve_logs()
+    hosted_turns = parse_hosted_agent_turns()
     single_pts, by_model_suite = parse_eval_results()
 
-    # Chart 1: Inky Live Agent Decode tok/s vs Context Length (KV8 vs KV4 ticks + per-turn retire points)
+    # Chart 1: Live Agent Decode/API Throughput vs Context Length (Inky KV8/KV4 + GPT-6 Luna + DeepSeek V4.1 Flash)
     kv8_ticks = [
-        (t["pos"], t["tok_s"], f'{t["suite"]} · KV8 · pos={t["pos"]:,} · {t["tok_s"]:.1f} tok/s')
+        (t["pos"], t["tok_s"], f'Inky KV8 · {t["suite"]} · pos={t["pos"]:,} · {t["tok_s"]:.1f} tok/s')
         for t in ticks
         if t["kv"] == "kv8"
     ]
@@ -430,7 +538,7 @@ def main() -> None:
         (
             t["pos"],
             t["tok_s"],
-            f'{t["suite"]} · KV4 sparse · pos={t["pos"]:,} · {t["tok_s"]:.1f} tok/s'
+            f'Inky KV4 sparse · {t["suite"]} · pos={t["pos"]:,} · {t["tok_s"]:.1f} tok/s'
             + (f' · cold_hit={t["cold_hit"]:.1f}%' if t["cold_hit"] is not None else ""),
         )
         for t in ticks
@@ -440,16 +548,34 @@ def main() -> None:
         (
             r["pos"],
             r["decode_tok_s"],
-            f'{r["suite"]} · retire pos={r["pos"]:,} gen={r["gen"]:,} · {r["decode_tok_s"]:.1f} tok/s'
+            f'Inky retire · {r["suite"]} · pos={r["pos"]:,} gen={r["gen"]:,} · {r["decode_tok_s"]:.1f} tok/s'
             + (f' · DFlash2 {r["acc"]:.2f} tok/win' if r["acc"] else ""),
         )
         for r in retires
+    ]
+    luna_agent_pts = [
+        (
+            r["pos"],
+            r["decode_tok_s"],
+            f'GPT-6 Luna · {r["suite"]} ({r["task"]}) · pos={r["pos"]:,} gen={r["gen"]:,} · {r["decode_tok_s"]:.1f} tok/s ({r["decode_s"]:.1f}s)',
+        )
+        for r in hosted_turns.get("GPT-6 Luna", [])
+    ]
+    ds41_agent_pts = [
+        (
+            r["pos"],
+            r["decode_tok_s"],
+            f'DeepSeek V4.1 Flash · {r["suite"]} ({r["task"]}) · pos={r["pos"]:,} gen={r["gen"]:,} · {r["decode_tok_s"]:.1f} tok/s ({r["decode_s"]:.1f}s)',
+        )
+        for r in hosted_turns.get("DeepSeek V4.1 Flash", [])
     ]
 
     edges_inky = [0, 8_000, 16_000, 32_000, 48_000, 64_000, 96_000, 128_000, 160_000, 200_000, 250_000, 300_000, 370_000]
     kv8_bins = bin_points([(x, y) for x, y, _ in kv8_ticks], edges_inky)
     kv4_bins = bin_points([(x, y) for x, y, _ in kv4_ticks], edges_inky)
     ret_bins = bin_points([(x, y) for x, y, _ in retire_pts], edges_inky)
+    luna_agent_bins = bin_points([(x, y) for x, y, _ in luna_agent_pts], edges_inky)
+    ds41_agent_bins = bin_points([(x, y) for x, y, _ in ds41_agent_pts], edges_inky)
 
     # Save binned live-agent curve for main report overlay
     OUT_BINNED.write_text(
@@ -462,6 +588,8 @@ def main() -> None:
                 "kv8_bins": kv8_bins,
                 "kv4_bins": kv4_bins,
                 "retire_bins": ret_bins,
+                "luna_agent_bins": luna_agent_bins,
+                "ds41_agent_bins": ds41_agent_bins,
             },
             indent=2,
         ),
@@ -470,17 +598,18 @@ def main() -> None:
 
     fig_inky_agent = svg_scatter_scaling(
         series=[
-            {"label": f"Inky per-turn retire (n={len(retires)})", "color": "#64748b", "points": retire_pts, "bins": ret_bins},
-            {"label": f"Inky live tick · KV8 (n={len(kv8_ticks)})", "color": "#1d4ed8", "points": kv8_ticks, "bins": kv8_bins},
-            {"label": f"Inky live tick · KV4 sparse (n={len(kv4_ticks)})", "color": "#2f7a6d", "points": kv4_ticks, "bins": kv4_bins},
+            {"label": f"Inky live · KV8 (n={len(kv8_ticks)})", "color": "#1d4ed8", "points": kv8_ticks, "bins": kv8_bins},
+            {"label": f"Inky live · KV4 sparse (n={len(kv4_ticks)})", "color": "#2f7a6d", "points": kv4_ticks, "bins": kv4_bins},
+            {"label": f"GPT-6 Luna agent turns (n={len(luna_agent_pts)})", "color": "#9a6700", "points": luna_agent_pts, "bins": luna_agent_bins},
+            {"label": f"DeepSeek V4.1 Flash turns (n={len(ds41_agent_pts)})", "color": "#7b4b94", "points": ds41_agent_pts, "bins": ds41_agent_bins},
         ],
         x_max=370_000,
-        y_max=200.0,
+        y_max=220.0,
         x_ticks=[0, 50_000, 100_000, 150_000, 200_000, 250_000, 300_000, 350_000],
         y_ticks=[0, 40, 80, 120, 160, 200],
         x_label="Context Length / Position (tokens)",
-        y_label="Decode Throughput (tok/s)",
-        title_aria="Inky live agent decode throughput vs context length",
+        y_label="Per-Turn Decode / API Throughput (tok/s)",
+        title_aria="Live agent decode throughput vs context length across Inky, GPT-6 Luna, and DeepSeek V4.1 Flash",
     )
 
     # Chart 2: Cross-Model Reasoning-Chain Throughput vs Output Length (AIME/Apex/HLE only,
@@ -542,6 +671,29 @@ def main() -> None:
             f'<td class="num">{(f"{statistics.median(accs):.2f}" if accs else "—")}</td>'
             f"</tr>"
         )
+
+    # Add hosted agent suites to Table 1 as well
+    for m_lbl in ("GPT-6 Luna", "DeepSeek V4.1 Flash"):
+        by_ms: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for r in hosted_turns.get(m_lbl, []):
+            by_ms[r["suite"]].append(r)
+        for sname, srs in sorted(by_ms.items()):
+            poses = [r["pos"] for r in srs]
+            tpss = [r["decode_tok_s"] for r in srs]
+            gens = [r["gen"] for r in srs]
+            inky_suite_rows.append(
+                f"<tr>"
+                f"<td><strong>{esc(m_lbl)}</strong> · {esc(sname)}</td>"
+                f'<td class="num">{len(srs):,}</td>'
+                f'<td class="num">{fmt_k(statistics.median(poses))}</td>'
+                f'<td class="num">{fmt_k(pctile(poses, 0.90))}</td>'
+                f'<td class="num"><strong>{fmt_k(max(poses))}</strong></td>'
+                f'<td class="num">{fmt_k(sum(gens))}</td>'
+                f'<td class="num"><strong>{statistics.median(tpss):.1f}</strong></td>'
+                f'<td class="num">{pctile(tpss, 0.10):.1f}–{pctile(tpss, 0.90):.1f}</td>'
+                f'<td class="num">—</td>'
+                f"</tr>"
+            )
 
     # Summary Table 2: Cross-model context reach & throughput across all suites
     cross_rows = []
@@ -652,9 +804,9 @@ code {{ font-family: var(--font-mono); font-size: 0.82em; background: var(--bg-t
   </div>
 
   <section>
-    <h2>1. Inky Live Agent Decode Throughput vs. Context Length</h2>
+    <h2>1. Live Agent Decode Throughput vs. Context Length (Inky vs. Luna &amp; DeepSeek)</h2>
     <p class="note">
-      Every dot is a real measured agent turn (grey) or 5-second decode heartbeat (blue = resident <code>KV8</code>, teal = auto-migrated sparse <code>KV4</code> with ColdCache RAM paging). Solid lines show binned medians. Notice the throughput rebound once <code>KV8 → KV4</code> migration kicks in around ~45K–60K tokens, sustaining <strong>125–135 tok/s</strong> past 250K context on a single 16 GiB consumer GPU.
+      Every dot is a real measured agent turn or 5-second decode heartbeat: <strong>Inky</strong> resident <code>KV8</code> (blue) and auto-migrated sparse <code>KV4</code> (teal), alongside per-turn API throughput (excluding bash/tool execution time) for <strong>GPT-6 Luna</strong> (ochre) and <strong>DeepSeek V4.1 Flash Flex</strong> (plum) across SWE-bench Verified and Terminal-Bench v2.1. Solid lines show binned medians.
     </p>
     {fig_inky_agent}
     <div class="tbl-scroll">
