@@ -52,20 +52,28 @@ def wait_for_server(base_url: str, timeout_s: float = 180.0) -> None:
     raise RuntimeError(f"inkspren serve not ready at {url}: {last_err}")
 
 
-def litellm_registry_payload(model_id: str) -> dict[str, Any]:
+def litellm_registry_payload(model_id: str, provider: str = "anthropic") -> dict[str, Any]:
     entry = {
         "max_tokens": 1000000,
         "max_input_tokens": 10000000,
         "max_output_tokens": 1000000,
         "input_cost_per_token": 0.0,
         "output_cost_per_token": 0.0,
-        "litellm_provider": "anthropic",
+        "litellm_provider": provider,
         "mode": "chat",
         "supports_function_calling": True,
         "supports_parallel_function_calling": True,
         "supports_prompt_caching": True,
     }
-    return {model_id: entry, f"anthropic/{model_id}": entry}
+    return {model_id: entry, f"{provider}/{model_id}": entry}
+
+
+def load_albedo_daemon() -> tuple[str, str]:
+    daemon_path = Path.home() / ".albedo" / "daemon.json"
+    d = json.loads(daemon_path.read_text(encoding="utf-8"))
+    url = str(d.get("url") or d.get("base_url") or f"http://127.0.0.1:{d.get('port', 34977)}").rstrip("/")
+    tok = str(d.get("token") or d.get("bearer_token") or "")
+    return url, tok
 
 
 def ensure_swebench_pro_hard_dataset() -> Path:
@@ -135,6 +143,8 @@ def main() -> int:
     ap.add_argument("--filter", default="", help="Optional regex filter on instance_id (passed to mini-extra swebench --filter)")
     ap.add_argument("--effort", default="high")
     ap.add_argument("--arm", default="kv8_default")
+    ap.add_argument("--albedo-model", default="", help="Optional albedo proxy model ID (e.g. codex/gpt-6-luna); skips local inkspren serve")
+    ap.add_argument("--workers", type=int, default=1, help="mini-extra worker count (keep 1 for local GPU; e.g. 4 for --albedo-model)")
     ap.add_argument("--step-limit", type=int, default=250, help="Agent step limit (0 = unlimited; default 250 matches upstream swebench.yaml)")
     ap.add_argument("--cartridge-dir", action="append", default=[], help="Pre-indexed .ikv cartridge directory or file for serve splicing (repeatable)")
     ap.add_argument("--cartridge-warm-tail", type=int, default=0, help="Trailing tokens of each spliced span to prefill normally for SWA/conv warmup")
@@ -142,6 +152,7 @@ def main() -> int:
     ap.add_argument("--binary", default=str(REPO_ROOT / "target" / "release" / "inkspren"))
     ap.add_argument("--log-tokens", action="store_true")
     ap.add_argument("--skip-grade", action="store_true", help="Only generate predictions without running Docker test grader")
+    ap.add_argument("--rebuild-report", action="store_true")
     args = ap.parse_args()
 
     SWEBENCH_RUNS_ROOT.mkdir(parents=True, exist_ok=True)
@@ -150,26 +161,39 @@ def main() -> int:
     out_dir = SWEBENCH_RUNS_ROOT / run_id
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    port = pick_free_port()
-    base_url = f"http://127.0.0.1:{port}"
-    ink_cmd = [
-        args.binary,
-        "serve",
-        "--model",
-        "iq3",
-        "--port",
-        str(port),
-        "--effort",
-        args.effort,
-        "--parking-ram-mib",
-        "32768",
-    ]
-    if args.log_tokens:
-        ink_cmd.append("--serve-log-tokens")
-    for cdir in args.cartridge_dir:
-        ink_cmd.extend(["--cartridge-dir", cdir])
-    if args.cartridge_warm_tail > 0:
-        ink_cmd.extend(["--cartridge-warm-tail", str(args.cartridge_warm_tail)])
+    use_albedo = bool(args.albedo_model)
+    albedo_token = ""
+    if use_albedo:
+        albedo_url, albedo_token = load_albedo_daemon()
+        base_url = f"{albedo_url}/extensions/proxy/v1"
+        model_spec = f"custom_openai/{args.albedo_model}"
+        provider = "custom_openai"
+        reg_model_id = args.albedo_model
+        ink_cmd: list[str] = []
+    else:
+        port = pick_free_port()
+        base_url = f"http://127.0.0.1:{port}"
+        model_spec = f"anthropic/{DEFAULT_MODEL_ID}"
+        provider = "anthropic"
+        reg_model_id = DEFAULT_MODEL_ID
+        ink_cmd = [
+            args.binary,
+            "serve",
+            "--model",
+            "iq3",
+            "--port",
+            str(port),
+            "--effort",
+            args.effort,
+            "--parking-ram-mib",
+            "32768",
+        ]
+        if args.log_tokens:
+            ink_cmd.append("--serve-log-tokens")
+        for cdir in args.cartridge_dir:
+            ink_cmd.extend(["--cartridge-dir", cdir])
+        if args.cartridge_warm_tail > 0:
+            ink_cmd.extend(["--cartridge-warm-tail", str(args.cartridge_warm_tail)])
 
     subset_arg = "verified"
     split_arg = "test"
@@ -178,7 +202,7 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory(prefix="inkspren_swe_") as tmpdir:
         reg_path = Path(tmpdir) / "litellm_registry.json"
-        reg_path.write_text(json.dumps(litellm_registry_payload(DEFAULT_MODEL_ID), indent=2), encoding="utf-8")
+        reg_path.write_text(json.dumps(litellm_registry_payload(reg_model_id, provider=provider), indent=2), encoding="utf-8")
 
         mini_cmd = [
             "uvx",
@@ -194,11 +218,11 @@ def main() -> int:
             args.slice,
             *(["--filter", args.filter] if args.filter else []),
             "--workers",
-            "1",
+            str(max(1, args.workers if use_albedo else 1)),
             "--output",
             str(out_dir),
             "--model",
-            f"anthropic/{DEFAULT_MODEL_ID}",
+            model_spec,
             "-c",
             "swebench.yaml",
             "-c",
@@ -213,25 +237,42 @@ def main() -> int:
             f"model.litellm_model_registry={reg_path}",
             "-c",
             f"model.model_kwargs.api_base={base_url}",
-            "-c",
-            "model.model_kwargs.api_key=inkspren-local",
-            "-c",
-            "model.model_kwargs.max_tokens=1000000",
-            "-c",
-            f"model.model_kwargs.extra_headers.X-Session-ID={run_id}",
         ]
+        if use_albedo:
+            mini_cmd.extend([
+                "--model-class",
+                "litellm",
+                "-c",
+                "model.model_kwargs.custom_llm_provider=custom_openai",
+                "-c",
+                f"model.model_kwargs.reasoning_effort={args.effort}",
+            ])
+        else:
+            mini_cmd.extend([
+                "-c",
+                "model.model_kwargs.api_key=inkspren-local",
+                "-c",
+                "model.model_kwargs.max_tokens=1000000",
+                "-c",
+                f"model.model_kwargs.extra_headers.X-Session-ID={run_id}",
+            ])
         for cfg_path in args.extra_config:
             mini_cmd.extend(["-c", cfg_path])
 
         ink_proc: subprocess.Popen[bytes] | None = None
         try:
-            print(f"[swebench] starting: {' '.join(ink_cmd)}", flush=True)
-            ink_proc = subprocess.Popen(ink_cmd, cwd=str(REPO_ROOT))
-            wait_for_server(base_url)
+            if not use_albedo:
+                print(f"[swebench] starting: {' '.join(ink_cmd)}", flush=True)
+                ink_proc = subprocess.Popen(ink_cmd, cwd=str(REPO_ROOT))
+                wait_for_server(base_url)
 
             env = os.environ.copy()
-            env.setdefault("ANTHROPIC_API_KEY", "inkspren-local")
-            env["ANTHROPIC_API_BASE"] = base_url
+            if use_albedo:
+                env["OPENAI_API_KEY"] = albedo_token
+                env["OPENAI_API_BASE"] = base_url
+            else:
+                env.setdefault("ANTHROPIC_API_KEY", "inkspren-local")
+                env["ANTHROPIC_API_BASE"] = base_url
             env["MSWEA_COST_TRACKING"] = "ignore_errors"
             print(f"[swebench] launching:\n  {' '.join(mini_cmd)}", flush=True)
             t0 = time.monotonic()
@@ -249,29 +290,45 @@ def main() -> int:
                 for iid, pdata in preds.items():
                     patch_txt = str((pdata or {}).get("model_patch") or "")
                     passed = graded.get(iid, None)
+                    traj_files = list((out_dir / str(iid)).glob("*.traj.json")) if (out_dir / str(iid)).exists() else []
+                    steps = 0
+                    exit_status = ""
+                    if traj_files:
+                        try:
+                            info = json.loads(traj_files[0].read_text(encoding="utf-8")).get("info", {})
+                            steps = int(info.get("model_stats", {}).get("api_calls", 0))
+                            exit_status = str(info.get("exit_status") or "")
+                        except Exception:
+                            pass
                     rec = schema.make_record(
                         suite=f"eval_{args.suite}",
                         task=str(iid),
-                        model="inkling-2-mini-iq3",
+                        model=args.albedo_model if use_albedo else "inkling-2-mini-iq3",
                         config={
                             "arm": args.arm,
                             "effort": args.effort,
                             "harness": "mini-swe-agent==2.4.6",
+                            "network": "none",
+                            "step_limit": args.step_limit,
                         },
                         metrics={
                             "passed": passed,
                             "has_patch": bool(patch_txt.strip()),
                             "patch_bytes": len(patch_txt.encode("utf-8")),
+                            "steps": steps,
+                            "exit_status": exit_status,
                             "wall_s": wall_s,
                         },
                         status="ok" if rc == 0 else f"error:{rc}",
-                        notes="",
+                        notes=f"traj={traj_files[0]}" if traj_files else "",
                     )
                     schema.append_jsonl(out_jsonl, rec)
                 print(
                     f"[swebench] wrote {len(preds)} records (graded={len(graded)}, passed={sum(1 for v in graded.values() if v)}) -> {out_jsonl}",
                     flush=True,
                 )
+                if args.rebuild_report:
+                    subprocess.run([sys.executable, str(REPO_ROOT / "benchmarks" / "report" / "build_report.py")], check=True)
             return rc
         finally:
             if ink_proc is not None and ink_proc.poll() is None:

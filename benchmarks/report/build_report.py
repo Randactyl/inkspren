@@ -1654,7 +1654,7 @@ footer {{ margin-top: 56px; padding-top: 16px; border-top: 1px solid var(--rule)
     <h3>Measured Uncertainty (95% Wilson Confidence Intervals)</h3>
     <p class="note">
       Error bars show <strong>95% Wilson binomial confidence intervals</strong> for our measured runs (highest measured effort per suite).
-      Two distinct uncertainty sources drive bar width: (1) <strong>sub-sampling variance</strong> on sliced benchmarks (e.g., <code>LongBench v2</code> stratified <code>n=24/503</code>), and (2) <strong>single-seed <code>pass@1</code> sampling variance</strong> at <code>temp=0.7</code> even on 100% full benchmarks (<code>AIME</code> <code>30/30</code>, <code>Apex 2025</code> <code>12/12</code>), whereas Thinking Machines' stock <code>Inkling 2 Mini</code> diamond reflects multi-rollout full-set averages.
+      Two distinct uncertainty sources drive bar width: (1) <strong>sub-sampling variance</strong> on sliced benchmarks (e.g., <code>LongBench v2</code> stratified <code>n=24/503</code>), and (2) <strong>single-seed <code>pass@1</code> sampling variance</strong> at <code>temp=0.7/1.0</code> even on 100% full benchmarks (<code>AIME</code> <code>30/30</code>, <code>Apex 2025</code> <code>12/12</code>), whereas Thinking Machines' stock <code>Inkling 2 Mini</code> diamond reflects multi-rollout full-set averages.
     </p>
     {fig_bench_ci}
 
