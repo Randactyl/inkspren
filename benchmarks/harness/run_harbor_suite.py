@@ -285,6 +285,7 @@ def build_harbor_cmd(
     dry_run: bool,
     albedo_model: str = "",
     n_concurrent: int = 1,
+    verifier_env: dict[str, str] | None = None,
 ) -> list[str]:
     spec = SUITES[suite_key]
     agent = spec["agent"]
@@ -346,6 +347,8 @@ def build_harbor_cmd(
 
     if extra_compose is not None:
         cmd.extend(["--extra-docker-compose", str(extra_compose)])
+    for vk, vv in (verifier_env or {}).items():
+        cmd.extend(["--ve", f"{vk}={vv}"])
     for pat in include_tasks:
         cmd.extend(["--include-task-name", pat])
     for pat in exclude_tasks:
@@ -588,6 +591,17 @@ def main() -> int:
                 encoding="utf-8",
             )
 
+        verifier_env: dict[str, str] = {}
+        judge_bridge_srv: http.server.ThreadingHTTPServer | None = None
+        judge_port: int | None = None
+        if args.suite == "complex_constraints_v1_1":
+            judge_port = pick_free_port(args.host)
+            verifier_env = {
+                "REWARDKIT_MODEL": "openai/gpt-4o",
+                "OPENAI_BASE_URL": f"http://{args.host}:{judge_port}/v1",
+                "OPENAI_API_KEY": "albedo-bridge",
+            }
+
         harbor_cmd = build_harbor_cmd(
             suite_key=args.suite,
             base_url=base_url,
@@ -604,6 +618,7 @@ def main() -> int:
             dry_run=args.dry_run,
             albedo_model=args.albedo_model,
             n_concurrent=args.n_concurrent,
+            verifier_env=verifier_env,
         )
 
         if args.dry_run:
@@ -613,6 +628,19 @@ def main() -> int:
         server_proc: subprocess.Popen[bytes] | None = None
         bridge_srv: http.server.ThreadingHTTPServer | None = None
         try:
+            if judge_port is not None:
+                j_url, j_tok = load_albedo_daemon()
+                judge_bridge_srv = start_albedo_bridge(
+                    args.host,
+                    judge_port,
+                    j_url,
+                    j_tok,
+                    rewrite_model="codex/gpt-6.2-sol",
+                )
+                print(
+                    f"[harbor-runner] albedo verifier-judge bridge listening on http://{args.host}:{judge_port}/v1 -> {j_url} (codex/gpt-6.2-sol)",
+                    flush=True,
+                )
             if use_albedo:
                 albedo_url, albedo_token = load_albedo_daemon()
                 bridge_srv = start_albedo_bridge(
@@ -678,6 +706,9 @@ def main() -> int:
                     )
             return rc
         finally:
+            if judge_bridge_srv is not None:
+                judge_bridge_srv.shutdown()
+                judge_bridge_srv.server_close()
             if bridge_srv is not None:
                 bridge_srv.shutdown()
             if server_proc is not None and server_proc.poll() is None:
