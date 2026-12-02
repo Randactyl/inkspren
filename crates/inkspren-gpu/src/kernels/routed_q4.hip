@@ -1,6 +1,7 @@
 #include "decode_common.h"
 #include "routed_q4_layout.h"
 #include "routed_q4_scratch.h"
+#include "cuda_routed_s8.h"
 
 namespace {
 using namespace ink_routed_gu;
@@ -19,6 +20,86 @@ __device__ __forceinline__ I32x2 fragment(const block_q4_K &w, uint group, uint 
     return {int32_t(nibble_word(w.qs, group, 2 * octet)),
             int32_t(nibble_word(w.qs, group, 2 * octet + 1))};
 }
+
+#if defined(INK_CUDA_ROUTED_S8)
+// Same tile and arithmetic as `matrix` below, written in the native PTX m16n8k16 s8 layout so no
+// gfx12 fragment shuffles are needed: each lane owns channel rows lane/4 and lane/4 + 8 directly.
+__device__ __forceinline__ uint q4_nibbles(const block_q4_K &w, uint group, uint word) {
+    const uint packed = *reinterpret_cast<const uint *>(w.qs + (group / 2) * 32 + 4 * word);
+    return (packed >> (4 * (group % 2))) & 0x0f0f0f0fu;
+}
+
+__device__ __forceinline__ void matrix_cuda(const uchar *weights, float *arena, const ActivationGroup *q8,
+    const uint *permutation, Tile tile, MoeBatchArgs batch, const HotWeights &hot,
+    ActivationGroup (&staged)[groups_per_block][columns]) {
+    const ink_routed_s8::Layout lane{threadIdx.x & 31};
+    const uint channel = (blockIdx.x * 4 + threadIdx.x / 32) * columns;
+    const auto &m = batch.moe;
+    const ulong base = (ulong(m.gu_hi) << 32 | m.gu_lo) + ulong(tile.expert) * m.gu_expert_bytes;
+    const auto *expert = hot.expert(weights + base, tile.expert, m.gu_expert_bytes, hot.gu_lo, hot.gu_hi);
+    const block_q4_K *wg[2], *wu[2];
+    #pragma unroll
+    for (uint h = 0; h < 2; ++h) {
+        wg[h] = reinterpret_cast<const block_q4_K *>(expert + ulong(channel + lane.row(h)) * m.gu_row_bytes);
+        wu[h] = reinterpret_cast<const block_q4_K *>(expert + ulong(FF + channel + lane.row(h)) * m.gu_row_bytes);
+    }
+    const uint load_col = threadIdx.x % columns, load_group = threadIdx.x / columns;
+    const uint load_token = load_col < tile.count ? permutation[tile.first + load_col] / TOPK : 0;
+    F32x8 gate{}, up{};
+    for (uint b = 0; b < E / 256; ++b) {
+        auto &dst = staged[load_group][load_col];
+        const auto &src = q8[load_token * groups_per_row + b * groups_per_block + load_group];
+        // Padded tokens neither read a packed row nor write an output.
+        if (load_col < tile.count) dst = src;
+        else dst = {};
+        __syncthreads();
+        float gd[2], gm[2], ud[2], um[2];
+        #pragma unroll
+        for (uint h = 0; h < 2; ++h) {
+            gd[h] = __half2float(wg[h][b].d), gm[h] = __half2float(wg[h][b].dmin);
+            ud[h] = __half2float(wu[h][b].d), um[h] = __half2float(wu[h][b].dmin);
+        }
+        for (uint g = 0; g < groups_per_block; ++g) {
+            I32x8 ng{}, nu{};
+            #pragma unroll
+            for (uint step = 0; step < 2; ++step) {
+                const uint word = 4 * step + lane.k_word();
+                const uint b0 = staged[g][lane.b_column(0)].values.q[word];
+                const uint b1 = staged[g][lane.b_column(1)].values.q[word];
+                ink_routed_s8::accumulate(q4_nibbles(wg[0][b], g, word), q4_nibbles(wg[1][b], g, word), b0, b1, ng);
+                ink_routed_s8::accumulate(q4_nibbles(wu[0][b], g, word), q4_nibbles(wu[1][b], g, word), b0, b1, nu);
+            }
+            float cgd[2], cgm[2], cud[2], cum[2];
+            #pragma unroll
+            for (uint h = 0; h < 2; ++h) {
+                const auto gs = scale_min(wg[h][b].scales, g), us = scale_min(wu[h][b].scales, g);
+                cgd[h] = gd[h] * gs.scale, cgm[h] = gm[h] * gs.min;
+                cud[h] = ud[h] * us.scale, cum[h] = um[h] * us.min;
+            }
+            #pragma unroll
+            for (uint i = 0; i < 8; ++i) {
+                const auto &x = staged[g][lane.c_column(i)];
+                const uint h = lane.c_row_half(i);
+                const float qsum = float(x.sum), dx = x.values.d;
+                // The unsigned nibble dot alone omits Q4_K's affine minimum.
+                gate[i] += dx * (cgd[h] * float(ng[i]) - cgm[h] * qsum);
+                up[i] += dx * (cud[h] * float(nu[i]) - cum[h] * qsum);
+            }
+        }
+        __syncthreads();
+    }
+    #pragma unroll
+    for (uint i = 0; i < 8; ++i) {
+        const uint column = lane.c_column(i);
+        if (column >= tile.count) continue;
+        const uint assignment = permutation[tile.first + column];
+        float *out = batch.arena(arena, assignment / TOPK) + m.act_off + (assignment % TOPK) * FF + channel
+            + lane.c_row(i);
+        const float g = gate[i], u = up[i];
+        *out = m.beta * tanhf(g / m.beta) * sigm(g) * (m.lbeta > 0 ? m.lbeta * tanhf(u / m.lbeta) : u);
+    }
+}
+#endif
 
 __device__ __forceinline__ void matrix(const uchar *weights, float *arena, const ActivationGroup *q8,
     const uint *permutation, Tile tile, MoeBatchArgs batch, const HotWeights &hot,
@@ -136,7 +217,11 @@ extern "C" __global__ __launch_bounds__(128) void k_q4_route_matrix(const uchar 
     const Scratch work{scratch, batch.token_count};
     __shared__ ActivationGroup staged[groups_per_block][columns];
     for (uint j = blockIdx.y; j < work.total()[1]; j += gridDim.y)
+#if defined(INK_CUDA_ROUTED_S8)
+        matrix_cuda(weights, arena, work.quant(), work.perm(), work.tiles()[j], batch, args.hot, staged);
+#else
         matrix(weights, arena, work.quant(), work.perm(), work.tiles()[j], batch, args.hot, staged);
+#endif
 }
 
 #if defined(__CUDACC__)
