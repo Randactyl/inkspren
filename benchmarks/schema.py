@@ -168,6 +168,22 @@ MODEL_BENCHMARK_REFERENCE: dict[str, Any] = {
             },
         },
         {
+            "benchmark": "MaxxBench",
+            "category": "Agentic Coding",
+            "harness": "Pier 0.3.1 / mini-swe-agent (89 mutated DeepSWE tasks)",
+            "total_tasks": 89,
+            "saturation": "Benchmaxxing / adaptation test",
+            "scores": {
+                "inkling_2_mini_ref": None,
+                "gpt_6_luna_ref": 51.7,
+                "deepseek_v4_1_flash": 55.6,
+                "qwen3_8_27b": None,
+                "nemotron_3_5_super": None,
+                "muse_glimmer": None,
+                "gemma_4_31b": None,
+            },
+        },
+        {
             "benchmark": "Terminal-Bench v2.1",
             "category": "Agentic CLI",
             "harness": "pi v0.83.0 / Docker",
