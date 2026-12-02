@@ -1564,6 +1564,7 @@ footer {{ margin-top: 56px; padding-top: 16px; border-top: 1px solid var(--rule)
     <a href="#writing">Writing Samples</a>
     <a href="#criterion">Criterion</a>
     <a href="#agents">Agents &amp; Models</a>
+    <a href="./agent_perf.html">Agent tok/s</a>
     <a href="#methodology">Methodology</a>
   </div>
   <button class="theme-btn" id="theme-toggle" type="button">dark mode</button>
