@@ -583,7 +583,7 @@ def main() -> int:
             # routing through docker0 (172.17.0.1) for the NixOS firewall.
             net_svc = (
                 "main"
-                if args.suite == "terminal_bench_v2_1"
+                if args.suite in ("terminal_bench_v2_1", "deepswe_v1_1")
                 else "harbor-docker-egress-control-sidecar"
             )
             extra_compose.write_text(
