@@ -70,7 +70,6 @@ def render_polytoken_config(
     if inkspren_url:
         cfg = {
             "version": 4,
-            "default_model": "inkspren/inkling-2-mini",
             "providers": {
                 "inkspren": {
                     "kind": {"type": "custom_anthropic_compatible"},
@@ -116,11 +115,10 @@ def render_polytoken_config(
         }
         return json.dumps(cfg, indent=2)
 
-    # Polytoken native catalog:codex provider (uses host ~/.local/share/polytoken/auth copied into container).
+    # Polytoken native catalog:codex provider (uses host ~/.local/share/polytoken/auth mounted rw).
+    model_sel = f"codex/gpt-6-luna({effort})" if effort else "codex/gpt-6-luna"
     cfg = {
         "version": 4,
-        "default_model": "codex/gpt-6-luna",
-        "default_reasoning_effort": effort,
         "providers": {
             "codex": {
                 "kind": {"type": "catalog", "name": "codex"},
@@ -130,7 +128,7 @@ def render_polytoken_config(
         },
         "models": {},
         "modelgroups": {
-            "polytoken:default_model_full": "codex/gpt-6-luna",
+            "polytoken:default_model_full": model_sel,
         },
         "daemon": {
             "spice_level": 2,
@@ -210,21 +208,15 @@ def run_one_task(
             f"{artifacts_dir}:/logs/artifacts",
         ]
         if auth_dir is not None:
-            docker_cmd.extend(["-v", f"{auth_dir}:/tmp/host_pt_auth:ro"])
+            docker_cmd.extend(["-v", f"{auth_dir}:/root/.local/share/polytoken/auth:rw"])
         docker_cmd.extend([image, "sleep", "infinity"])
         subprocess.run(docker_cmd, check=True, capture_output=True, text=True)
 
-        auth_prep = (
-            "mkdir -p /root/.local/share/polytoken && cp -a /tmp/host_pt_auth /root/.local/share/polytoken/auth && "
-            if auth_dir is not None
-            else ""
-        )
-        pt_model = "inkspren/inkling-2-mini" if inkspren_url else model_id
+        pt_model = "inkspren/inkling-2-mini" if inkspren_url else (f"{model_id}({effort})" if effort else model_id)
         agent_cmd = (
-            f"{auth_prep}"
             "cd /app 2>/dev/null || cd /testbed 2>/dev/null || true; "
             "HOME=/root XDG_CONFIG_HOME=/root/.config XDG_DATA_HOME=/root/.local/share "
-            f"polytoken exec --accept-license-terms --model {pt_model} --max-tool-turns {max_turns} "
+            f"polytoken exec --accept-license-terms --model '{pt_model}' --max-tool-turns {max_turns} "
             "--print-session-logs < /tmp/bench_prompt.txt"
         )
         ag_res = subprocess.run(
@@ -235,6 +227,9 @@ def run_one_task(
         )
         (tlog_dir / "agent_stdout.txt").write_text(ag_res.stdout, encoding="utf-8", errors="replace")
         (tlog_dir / "agent_stderr.txt").write_text(ag_res.stderr, encoding="utf-8", errors="replace")
+
+        if "AuthFailed" in ag_res.stderr or "provider auth failed" in ag_res.stderr:
+            raise RuntimeError("polytoken AuthFailed (re-authenticate host codex profile)")
 
         # Run official Harbor verifier
         ver_res = subprocess.run(

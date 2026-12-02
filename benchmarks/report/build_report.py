@@ -1130,7 +1130,6 @@ def render_html(data: dict[str, Any]) -> str:
     )
     local_note_html = (
         '<ul class="legend-list">'
-        'Subsets are chosen as fairly as possible, either stratified, chosing n from each level of difficulty, chosing every nth problem/task, or at random selected once for all models, of the set of problems/tasks I can get ready access to (either public or authenicated open access). All models see the same set of problems for each benchmark. Whether that subset is easier or harder than average can affect results relative to published fully sampled results, in addition to run-to-run variance, but should make local runs directly comparable, accounting for n=1 sample size.</li>'
         f'<li></span><strong>Local RX 9070 XT ({matched_local}/{len(MODEL_BENCHMARK_REFERENCE["rows"])} suites):</strong> '
         'Inkling-2-Mini-UD-IQ3_XXS (<code>KV8</code> default, auto-migrating older full-attention pages to sparse <code>KV4</code> under VRAM pressure) measured locally.</li>'
         f'<li></span><strong>Same-harness API ref ({matched_luna} suites):</strong> '
@@ -1751,7 +1750,7 @@ footer {{ margin-top: 56px; padding-top: 16px; border-top: 1px solid var(--rule)
         <tbody>{"".join(ref_rows)}</tbody>
       </table>
     </div>
-
+    Subsets are chosen as fairly as possible, either stratified, chosing n from each level of difficulty, chosing every nth problem/task, or at random selected once for all models, of the set of problems/tasks I can get ready access to (either public or authenicated open access). All models see the same set of problems for each benchmark. Whether that subset is easier or harder than average can affect results relative to published fully sampled results, in addition to run-to-run variance, but should make local runs directly comparable, accounting for n=1 sample size.
     <h3>Measured Uncertainty (95% Wilson Confidence Intervals)</h3>
     <p class="note">
       Error bars show <strong>95% Wilson binomial confidence intervals</strong> for our measured runs (highest measured effort per suite).

@@ -121,21 +121,15 @@ def run_one_polytoken_task(
             "-v", f"{prompt_file}:/tmp/bench_prompt.txt:ro",
         ]
         if auth_dir is not None:
-            docker_cmd.extend(["-v", f"{auth_dir}:/tmp/host_pt_auth:ro"])
+            docker_cmd.extend(["-v", f"{auth_dir}:/root/.local/share/polytoken/auth:rw"])
         docker_cmd.extend([task_img, "sleep", "infinity"])
         subprocess.run(docker_cmd, check=True, capture_output=True, text=True)
 
-        auth_prep = (
-            "mkdir -p /root/.local/share/polytoken && cp -a /tmp/host_pt_auth /root/.local/share/polytoken/auth && "
-            if auth_dir is not None
-            else ""
-        )
-        pt_model = "inkspren/inkling-2-mini" if inkspren_url else model_id
+        pt_model = "inkspren/inkling-2-mini" if inkspren_url else (f"{model_id}({effort})" if effort else model_id)
         agent_cmd = (
-            f"{auth_prep}"
             "cd /app 2>/dev/null || cd /testbed 2>/dev/null || true; "
             "HOME=/root XDG_CONFIG_HOME=/root/.config XDG_DATA_HOME=/root/.local/share "
-            f"polytoken exec --accept-license-terms --model {pt_model} --max-tool-turns {max_turns} "
+            f"polytoken exec --accept-license-terms --model '{pt_model}' --max-tool-turns {max_turns} "
             "--print-session-logs < /tmp/bench_prompt.txt"
         )
         ag_res = subprocess.run(
@@ -146,6 +140,9 @@ def run_one_polytoken_task(
         )
         (tlog_dir / "agent_stdout.txt").write_text(ag_res.stdout, encoding="utf-8", errors="replace")
         (tlog_dir / "agent_stderr.txt").write_text(ag_res.stderr, encoding="utf-8", errors="replace")
+
+        if "AuthFailed" in ag_res.stderr or "provider auth failed" in ag_res.stderr:
+            raise RuntimeError("polytoken AuthFailed (re-authenticate host codex profile)")
 
         # 3. Extract git diff (including untracked files) to artifacts/model.patch
         diff_res = subprocess.run(
