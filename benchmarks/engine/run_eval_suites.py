@@ -977,6 +977,31 @@ def run_arm_suites(
                     notes=notes,
                 )
                 append_jsonl(out_path, rec)
+                # Save resumable native Anthropic transcript for interactive post-mortem via resume_session.py.
+                try:
+                    traj_dir = CACHE_DIR / "trajectories" / f"{suite}_{arm_name}_{effort}"
+                    traj_dir.mkdir(parents=True, exist_ok=True)
+                    safe_tid = "".join(c if c.isalnum() or c in "._-" else "_" for c in str(task["id"]))
+                    asst_blocks: list[dict[str, Any]] = []
+                    if res.get("thinking"):
+                        asst_blocks.append({"type": "thinking", "thinking": str(res["thinking"])})
+                    asst_blocks.append({"type": "text", "text": str(res.get("text") or "")})
+                    (traj_dir / f"{safe_tid}.json").write_text(
+                        json.dumps(
+                            {
+                                "system": task.get("system") or None,
+                                "tools": [],
+                                "messages": [
+                                    {"role": "user", "content": task["prompt"]},
+                                    {"role": "assistant", "content": asst_blocks},
+                                ],
+                            },
+                            indent=2,
+                        ),
+                        encoding="utf-8",
+                    )
+                except Exception:
+                    pass
                 print(
                     f"\n     -> {'PASS' if passed else 'FAIL'} (got={extracted!r} exp={task['expected']!r}) "
                     f"in={res['input_tokens']} out={res['output_tokens']} wall={res['wall_s']:.1f}s "
@@ -1104,6 +1129,31 @@ def run_albedo_suites(
                     notes=notes,
                 )
                 append_jsonl(out_path, rec)
+                # Save resumable native Anthropic transcript for interactive post-mortem via resume_session.py.
+                try:
+                    traj_dir = CACHE_DIR / "trajectories" / f"{suite}_{arm_name}_{effort}"
+                    traj_dir.mkdir(parents=True, exist_ok=True)
+                    safe_tid = "".join(c if c.isalnum() or c in "._-" else "_" for c in str(task["id"]))
+                    asst_blocks: list[dict[str, Any]] = []
+                    if res.get("thinking"):
+                        asst_blocks.append({"type": "thinking", "thinking": str(res["thinking"])})
+                    asst_blocks.append({"type": "text", "text": str(res.get("text") or "")})
+                    (traj_dir / f"{safe_tid}.json").write_text(
+                        json.dumps(
+                            {
+                                "system": task.get("system") or None,
+                                "tools": [],
+                                "messages": [
+                                    {"role": "user", "content": task["prompt"]},
+                                    {"role": "assistant", "content": asst_blocks},
+                                ],
+                            },
+                            indent=2,
+                        ),
+                        encoding="utf-8",
+                    )
+                except Exception:
+                    pass
                 print(
                     f"  [{ran_so_far}/{len(pending)}] {suite}/{task['id']} -> {'PASS' if passed else 'FAIL'} "
                     f"(got={extracted!r} exp={task['expected']!r}) "
