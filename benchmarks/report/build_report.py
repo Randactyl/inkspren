@@ -1199,8 +1199,35 @@ def render_html(data: dict[str, Any]) -> str:
                 }
             )
         bench_tip = f'{row["harness"]} · {row["saturation"]}'
+        any_measured = local_vals or next((v for v in rep_vals_by_model.values() if v), None)
+        subset_txt = ""
+        if any_measured:
+            n_obs = max(
+                [v["n"] for v in (local_vals or [])]
+                + [v["n"] for vals in rep_vals_by_model.values() for v in (vals or [])]
+            )
+            if total_n and n_obs < total_n:
+                subset_txt = f"{n_obs}/{total_n} subset"
+            elif total_n:
+                subset_txt = f"{n_obs}/{total_n} full"
+            else:
+                subset_txt = f"n={n_obs}"
+        if row_has_pub_and_local and subset_txt:
+            bench_cell = (
+                f'<td class="bench-cell"><div class="cell-stack cell-stack-left">'
+                f'<div class="pub-line"><span class="bench-tip" title="{esc(bench_tip)}"><strong>{esc(row["benchmark"])}</strong></span></div>'
+                f'<div class="local-line"><span class="local-sub">local · {esc(subset_txt)}</span></div>'
+                f'</div></td>'
+            )
+        elif subset_txt:
+            bench_cell = (
+                f'<td class="bench-cell"><span class="bench-tip" title="{esc(bench_tip)}"><strong>{esc(row["benchmark"])}</strong></span>'
+                f' <span class="local-sub">{esc(subset_txt)}</span></td>'
+            )
+        else:
+            bench_cell = f'<td class="bench-cell"><span class="bench-tip" title="{esc(bench_tip)}"><strong>{esc(row["benchmark"])}</strong></span></td>'
         cells = [
-            f'<td class="bench-cell"><span class="bench-tip" title="{esc(bench_tip)}"><strong>{esc(row["benchmark"])}</strong></span></td>',
+            bench_cell,
             f'<td class="cat-cell">{esc(row["category"])}</td>',
             local_cell,
         ]
@@ -1463,6 +1490,9 @@ th.num, td.num {{ text-align: right; font-family: var(--font-mono); white-space:
 .best {{ color: var(--accent); font-weight: 700; }}
 .col-local {{ background: var(--bg-tint); border-left: 1px solid var(--rule); border-right: 1.5px solid var(--rule-strong); }}
 .cell-stack {{ display: flex; flex-direction: column; align-items: flex-end; width: 100%; gap: 3px; }}
+.cell-stack-left {{ align-items: flex-start; }}
+.cell-stack-left .pub-line, .cell-stack-left .local-line {{ text-align: left; }}
+.local-sub {{ font-family: var(--font-mono); font-size: 0.72rem; font-weight: 400; color: var(--ink-faint); line-height: 1.35; }}
 .pub-line {{ line-height: 1.35; min-height: 1.35em; text-align: right; }}
 .local-line {{ line-height: 1.35; text-align: right; }}
 .cell-replicated {{ display: inline-flex; align-items: baseline; gap: 3px; white-space: nowrap; background: color-mix(in srgb, var(--accent) 7%, var(--bg)); border-radius: 3px; padding: 0; font-size: 0.82rem; line-height: 1.35; }}
