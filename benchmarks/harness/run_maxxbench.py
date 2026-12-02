@@ -87,7 +87,8 @@ def run_one_polytoken_task(
 
     cfg_dir = tlog_dir / "pt_cfg"
     cfg_dir.mkdir(exist_ok=True)
-    (cfg_dir / "config.yaml").write_text(
+    cfg_file = cfg_dir / "config.yaml"
+    cfg_file.write_text(
         pt_mod.render_polytoken_config(
             effort=effort,
             max_turns=max_turns,
@@ -97,6 +98,7 @@ def run_one_polytoken_task(
         ),
         encoding="utf-8",
     )
+    os.chmod(cfg_file, 0o600)
     prompt_file = tlog_dir / "prompt.txt"
     prompt_file.write_text(instruction, encoding="utf-8")
 
@@ -386,6 +388,7 @@ def main() -> int:
     tasks = ensure_seed0_16()
     polytoken_bin = Path("/home/orual/.local/bin/polytoken")
     use_codex_native = (not args.local_inkspren) and args.albedo_model.startswith("codex/")
+    use_nw_native = (not args.local_inkspren) and args.albedo_model.startswith("neuralwatt/")
     auth_dir = (Path.home() / ".local" / "share" / "polytoken" / "auth") if use_codex_native else None
     workers = 1 if args.local_inkspren else max(1, args.n_concurrent)
 
@@ -405,7 +408,7 @@ def main() -> int:
             log_tokens=False,
         )
         harbor_mod.wait_for_server(inkspren_url)
-    elif not use_codex_native:
+    elif not use_codex_native and not use_nw_native:
         albedo_url, albedo_tok = harbor_mod.load_albedo_daemon()
         port = harbor_mod.pick_free_port("172.17.0.1")
         bridge = harbor_mod.start_albedo_bridge("172.17.0.1", port, albedo_url, albedo_tok)

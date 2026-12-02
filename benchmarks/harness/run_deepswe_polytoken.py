@@ -61,6 +61,23 @@ def parse_docker_image(task_dir: Path) -> str:
     return m.group(1)
 
 
+def _load_host_polytoken_static_key(provider_name: str) -> str | None:
+    """Read providers.<provider_name>.auth.key from host ~/.config/polytoken/config.yaml (never logged)."""
+    cfg_path = Path.home() / ".config" / "polytoken" / "config.yaml"
+    if not cfg_path.exists():
+        return None
+    txt = cfg_path.read_text(encoding="utf-8")
+    m = re.search(
+        rf"^  {re.escape(provider_name)}:\s*\n(.*?)(?=^  [a-zA-Z0-9_-]+:|^[a-zA-Z0-9_-]+:|\Z)",
+        txt,
+        re.S | re.M,
+    )
+    if not m:
+        return None
+    km = re.search(r"^\s+key:\s*['\"]?([^'\"\n#]+?)['\"]?\s*$", m.group(1), re.M)
+    return km.group(1).strip() if km else None
+
+
 def render_polytoken_config(
     *,
     effort: str,
@@ -69,6 +86,40 @@ def render_polytoken_config(
     albedo_bridge_url: str = "",
     model_id: str = "codex/gpt-6-luna",
 ) -> str:
+    if not inkspren_url and not albedo_bridge_url and model_id.startswith("neuralwatt/"):
+        nw_key = _load_host_polytoken_static_key("neuralwatt")
+        if not nw_key:
+            raise RuntimeError("Could not find providers.neuralwatt.auth.key in ~/.config/polytoken/config.yaml")
+        model_sel = f"{model_id}({effort})" if effort else model_id
+        cfg = {
+            "version": 4,
+            "providers": {
+                "neuralwatt": {
+                    "kind": {"type": "catalog", "name": "neuralwatt"},
+                    "enabled": True,
+                    "auth": {"type": "static_key", "key": nw_key},
+                }
+            },
+            "models": {},
+            "modelgroups": {
+                "polytoken:default_model_full": model_sel,
+            },
+            "daemon": {
+                "spice_level": 2,
+                "max_tool_turns": max_turns,
+                "send_session_header": True,
+                "provider_stream_idle_timeout_secs": 300,
+                "disabled_tools": ["subagent", "message_subagent", "web_search", "web_fetch"],
+            },
+            "exec": {
+                "max_turn_wall_secs": 2400,
+                "provider_stream_idle_timeout_secs": 300,
+            },
+            "plugins": {},
+            "mcp_servers": {},
+        }
+        return json.dumps(cfg, indent=2)
+
     if albedo_bridge_url:
         short_name = model_id.split("/", 1)[-1]
         pt_id = f"albedo/{short_name}"
