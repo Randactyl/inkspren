@@ -582,9 +582,9 @@ def main() -> int:
             # `network_mode: bridge` on the sidecar keeps the iptables lock intact while
             # routing through docker0 (172.17.0.1) for the NixOS firewall.
             net_svc = (
-                "main"
-                if args.suite in ("terminal_bench_v2_1", "deepswe_v1_1")
-                else "harbor-docker-egress-control-sidecar"
+                "harbor-docker-egress-control-sidecar"
+                if args.suite in ("swebench_pro_v2_hard", "complex_constraints_v1_1")
+                else "main"
             )
             extra_compose.write_text(
                 f"services:\n  {net_svc}:\n    network_mode: {args.network_mode}\n",
