@@ -138,11 +138,13 @@ ENGINE_REFERENCE_BASELINES: list[dict[str, Any]] = [
 ]
 
 # Directly parsed from https://thinkingmachines.ai/news/inkling-2-mini/
-# plus published GPT-6 Luna scores (OpenAI / Terminal-Bench / DeepSWE / Vals.ai).
+# plus published GPT-6 Luna scores (OpenAI / Terminal-Bench / DeepSWE / Vals.ai)
+# and DeepSeek-V4.1-Flash-1017 (Oct 17, 2026 HF model card; Sep base card for TB 2.1 & MathArena Apex).
 MODEL_BENCHMARK_REFERENCE: dict[str, Any] = {
     "models": [
-        {"id": "inkling_2_mini_ref", "label": "Inkling 2 Mini", "params": "5.4B / 26.4B (stock, NVFP4)"},
+        {"id": "inkling_2_mini_ref", "label": "Inkling 2 Mini", "params": "5.4B / 26.4B (stock)"},
         {"id": "gpt_6_luna_ref", "label": "GPT-6 Luna", "params": "unknown (via Codex sub)"},
+        {"id": "deepseek_v4_1_flash", "label": "DeepSeek V4.1 Flash", "params": "1017 · 8–16B / 552B"},
         {"id": "qwen3_8_27b", "label": "Qwen3.8-27B", "params": "27.0B dense"},
         {"id": "nemotron_3_5_super", "label": "Nemotron 3.5 Super VL", "params": "12.0B / 124.5B"},
         {"id": "muse_glimmer", "label": "Muse Glimmer", "params": "30.0B dense"},
@@ -158,6 +160,7 @@ MODEL_BENCHMARK_REFERENCE: dict[str, Any] = {
             "scores": {
                 "inkling_2_mini_ref": 48.2,
                 "gpt_6_luna_ref": 66.6,
+                "deepseek_v4_1_flash": 77.0,
                 "qwen3_8_27b": 42.2,
                 "nemotron_3_5_super": 24.7,
                 "muse_glimmer": 4.4,
@@ -173,6 +176,7 @@ MODEL_BENCHMARK_REFERENCE: dict[str, Any] = {
             "scores": {
                 "inkling_2_mini_ref": 71.6,
                 "gpt_6_luna_ref": None,
+                "deepseek_v4_1_flash": 90.6,
                 "qwen3_8_27b": 73.0,
                 "nemotron_3_5_super": 60.7,
                 "muse_glimmer": 51.7,
@@ -188,6 +192,7 @@ MODEL_BENCHMARK_REFERENCE: dict[str, Any] = {
             "scores": {
                 "inkling_2_mini_ref": 5.6,
                 "gpt_6_luna_ref": 15.2,
+                "deepseek_v4_1_flash": 42.3,
                 "qwen3_8_27b": 5.6,
                 "nemotron_3_5_super": 0.0,
                 "muse_glimmer": 0.5,
@@ -233,6 +238,7 @@ MODEL_BENCHMARK_REFERENCE: dict[str, Any] = {
             "scores": {
                 "inkling_2_mini_ref": 34.4,
                 "gpt_6_luna_ref": None,
+                "deepseek_v4_1_flash": 65.6,
                 "qwen3_8_27b": 18.8,
                 "nemotron_3_5_super": 22.9,
                 "muse_glimmer": 4.2,
