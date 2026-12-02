@@ -410,7 +410,7 @@ def ingest_harbor_job(
                 "kv_mode": arm_cfg["kv_mode"],
                 "effort": effort,
                 "harness": f"harbor/{spec['agent']}@{spec['agent_version']}",
-                "dataset_repo": spec["repo"],
+                "dataset_repo": spec.get("repo", spec.get("path", "")),
                 "job_name": job_dir.name,
             },
             metrics={
