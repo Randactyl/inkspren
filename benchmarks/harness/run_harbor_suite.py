@@ -14,14 +14,19 @@ over the `docker0` bridge without exposing LAN access).
 from __future__ import annotations
 
 import argparse
+import http.client
+import http.server
 import json
 import os
+import re
 import signal
 import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+import urllib.parse
 import urllib.request
 from datetime import datetime
 from pathlib import Path
@@ -161,6 +166,86 @@ def litellm_registry_payload(model_id: str) -> dict[str, Any]:
     }
 
 
+def load_albedo_daemon() -> tuple[str, str]:
+    daemon_path = Path.home() / ".albedo" / "daemon.json"
+    d = json.loads(daemon_path.read_text(encoding="utf-8"))
+    url = str(d.get("url") or d.get("base_url") or f"http://127.0.0.1:{d.get('port', 34977)}").rstrip("/")
+    tok = str(d.get("token") or d.get("bearer_token") or "")
+    return url, tok
+
+
+def start_albedo_bridge(host: str, port: int, albedo_url: str, albedo_token: str) -> http.server.ThreadingHTTPServer:
+    """Host-side reverse proxy on docker0 (172.17.0.1) forwarding to local albedo proxy
+    and injecting the Bearer token without exposing it inside containers."""
+    parsed = urllib.parse.urlparse(albedo_url)
+    upstream_host = parsed.hostname or "127.0.0.1"
+    upstream_port = parsed.port or 34977
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+        def _forward(self, method: str) -> None:
+            length = int(self.headers.get("Content-Length") or 0)
+            body = self.rfile.read(length) if length > 0 else b""
+            path = self.path
+            if path.startswith("/v1/"):
+                up_path = "/extensions/proxy" + path
+            elif path.startswith("/extensions/proxy/"):
+                up_path = path
+            else:
+                up_path = "/extensions/proxy/v1/" + path.lstrip("/")
+            hdrs = {
+                "Authorization": f"Bearer {albedo_token}",
+                "Content-Type": self.headers.get("Content-Type", "application/json"),
+                "Accept": self.headers.get("Accept", "*/*"),
+                "Connection": "close",
+            }
+            if body:
+                hdrs["Content-Length"] = str(len(body))
+            conn = http.client.HTTPConnection(upstream_host, upstream_port, timeout=1800)
+            try:
+                conn.request(method, up_path, body=body if body else None, headers=hdrs)
+                resp = conn.getresponse()
+                self.send_response(resp.status, resp.reason)
+                for k, v in resp.getheaders():
+                    kl = k.lower()
+                    if kl in ("transfer-encoding", "connection", "keep-alive"):
+                        continue
+                    self.send_header(k, v)
+                self.send_header("Connection", "close")
+                self.end_headers()
+                while True:
+                    chunk = resp.read(4096)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+            except Exception as exc:
+                msg = json.dumps({"error": {"message": str(exc), "type": "proxy_error"}}).encode()
+                self.send_response(502)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(msg)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(msg)
+            finally:
+                conn.close()
+
+        def do_POST(self) -> None:
+            self._forward("POST")
+
+        def do_GET(self) -> None:
+            self._forward("GET")
+
+    srv = http.server.ThreadingHTTPServer((host, port), Handler)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    return srv
+
+
 def build_harbor_cmd(
     *,
     suite_key: str,
@@ -176,9 +261,14 @@ def build_harbor_cmd(
     registry_file: Path | None,
     extra_compose: Path | None,
     dry_run: bool,
+    albedo_model: str = "",
+    n_concurrent: int = 1,
 ) -> list[str]:
     spec = SUITES[suite_key]
     agent = spec["agent"]
+    use_albedo = bool(albedo_model)
+    model_arg = f"openai/{albedo_model}" if use_albedo else f"anthropic/{DEFAULT_MODEL_ID}"
+    api_format = "openai_chat_completions" if use_albedo else "anthropic_messages"
     cmd = [
         "uvx",
         "harbor",
@@ -188,16 +278,16 @@ def build_harbor_cmd(
         "--agent",
         agent,
         "--model",
-        f"anthropic/{DEFAULT_MODEL_ID}",
+        model_arg,
         "--base-url",
         base_url,
         "--api-format",
-        "anthropic_messages",
+        api_format,
         "--allow-agent-host",
         bridge_host,
         "--skip-credential-checks",
         "--n-concurrent",
-        "1",
+        str(max(1, n_concurrent if use_albedo else 1)),
         "--jobs-dir",
         str(jobs_dir),
         "--job-name",
@@ -218,11 +308,11 @@ def build_harbor_cmd(
         cmd.extend(
             [
                 "--ak",
-                "model_api=anthropic-messages",
+                f"model_api={'openai-completions' if use_albedo else 'anthropic-messages'}",
                 "--ak",
-                "context_window=10000000",
+                f"context_window={'400000' if use_albedo else '10000000'}",
                 "--ak",
-                "max_output_tokens=1000000",
+                f"max_output_tokens={'128000' if use_albedo else '1000000'}",
             ]
         )
 
@@ -256,9 +346,10 @@ def ingest_harbor_job(
     suite_key: str,
     arm: str,
     effort: str,
+    albedo_model: str = "",
 ) -> list[dict[str, Any]]:
     spec = SUITES[suite_key]
-    arm_cfg = ARMS[arm]
+    arm_cfg = ARMS.get(arm, {"label": albedo_model or arm, "kv_mode": "remote_api" if albedo_model else arm})
     trial_files = sorted(job_dir.glob("*/result.json"))
     records: list[dict[str, Any]] = []
 
@@ -295,7 +386,7 @@ def ingest_harbor_job(
         rec = schema.make_record(
             suite=spec["suite_id"],
             task=task_name,
-            model="inkling-2-mini-iq3",
+            model=albedo_model if albedo_model else "inkling-2-mini-iq3",
             config={
                 "arm": arm,
                 "label": arm_cfg["label"],
@@ -349,7 +440,9 @@ def save_records(suite_key: str, arm: str, effort: str, new_records: list[dict[s
 def main() -> int:
     ap = argparse.ArgumentParser(description="Run Harbor official benchmarks on local inkspren serve")
     ap.add_argument("--suite", required=True, choices=sorted(SUITES.keys()))
-    ap.add_argument("--arm", default="kv8_default", choices=sorted(ARMS.keys()))
+    ap.add_argument("--arm", default="kv8_default")
+    ap.add_argument("--albedo-model", default="", help="Optional albedo proxy model ID (e.g. codex/gpt-6-luna); runs host bridge on docker0")
+    ap.add_argument("--n-concurrent", type=int, default=1, help="Concurrent Harbor trials (forced to 1 on local GPU; e.g. 4 for --albedo-model)")
     ap.add_argument("--effort", default="high", choices=("low", "medium", "high", "xhigh"))
     ap.add_argument("--n-tasks", type=int, default=None, help="Max tasks to run (defaults to suite sub-sample)")
     ap.add_argument("--include", action="append", default=[], help="Glob task name(s) to include")
@@ -373,14 +466,22 @@ def main() -> int:
     )
     args = ap.parse_args()
 
+    use_albedo = bool(args.albedo_model)
+    effective_arm = (
+        re.sub(r"[^a-zA-Z0-9._-]+", "_", args.albedo_model).strip("_")
+        if (use_albedo and args.arm == "kv8_default")
+        else args.arm
+    )
+
     if args.ingest_job:
         recs = ingest_harbor_job(
             job_dir=Path(args.ingest_job),
             suite_key=args.suite,
-            arm=args.arm,
+            arm=effective_arm,
             effort=args.effort,
+            albedo_model=args.albedo_model,
         )
-        save_records(args.suite, args.arm, args.effort, recs)
+        save_records(args.suite, effective_arm, args.effort, recs)
         if args.rebuild_report:
             subprocess.run([sys.executable, str(REPO_ROOT / "benchmarks" / "report" / "build_report.py")], check=True)
         return 0
@@ -389,14 +490,19 @@ def main() -> int:
     n_tasks = args.n_tasks if args.n_tasks is not None else (None if args.include else spec["default_n_tasks"])
     HARBOR_JOBS_ROOT.mkdir(parents=True, exist_ok=True)
     ts = time.strftime("%Y%m%d_%H%M%S")
-    job_name = f"{args.suite}_{args.arm}_{args.effort}_{ts}"
+    job_name = f"{args.suite}_{effective_arm}_{args.effort}_{ts}"
 
     port = args.port or pick_free_port(args.host)
-    base_url = args.external_url.rstrip("/") if args.external_url else f"http://{args.host}:{port}"
+    if args.external_url:
+        base_url = args.external_url.rstrip("/")
+    elif use_albedo:
+        base_url = f"http://{args.host}:{port}/v1"
+    else:
+        base_url = f"http://{args.host}:{port}"
 
     with tempfile.TemporaryDirectory(prefix="inkspren_harbor_") as tmpdir:
         reg_path: Path | None = None
-        if spec["agent"] == "mini-swe-agent":
+        if spec["agent"] == "mini-swe-agent" and not use_albedo:
             reg_path = Path(tmpdir) / "litellm_registry.json"
             reg_path.write_text(json.dumps(litellm_registry_payload(DEFAULT_MODEL_ID), indent=2), encoding="utf-8")
 
@@ -422,6 +528,8 @@ def main() -> int:
             registry_file=reg_path,
             extra_compose=extra_compose,
             dry_run=args.dry_run,
+            albedo_model=args.albedo_model,
+            n_concurrent=args.n_concurrent,
         )
 
         if args.dry_run:
@@ -429,13 +537,18 @@ def main() -> int:
             return subprocess.run(harbor_cmd).returncode
 
         server_proc: subprocess.Popen[bytes] | None = None
+        bridge_srv: http.server.ThreadingHTTPServer | None = None
         try:
-            if not args.external_url:
+            if use_albedo:
+                albedo_url, albedo_token = load_albedo_daemon()
+                bridge_srv = start_albedo_bridge(args.host, port, albedo_url, albedo_token)
+                print(f"[harbor-runner] albedo bridge listening on {base_url} -> {albedo_url}", flush=True)
+            elif not args.external_url:
                 server_proc = start_inkspren_server(
                     binary=Path(args.binary),
                     host=args.host,
                     port=port,
-                    arm=args.arm,
+                    arm=effective_arm,
                     effort=args.effort,
                     log_tokens=args.log_tokens,
                     cartridge_dirs=args.cartridge_dir,
@@ -444,11 +557,15 @@ def main() -> int:
                 wait_for_server(base_url)
 
             env = os.environ.copy()
-            env.setdefault("ANTHROPIC_API_KEY", "inkspren-local")
-            env["ANTHROPIC_API_BASE"] = base_url
+            if use_albedo:
+                env["OPENAI_API_KEY"] = "albedo-bridge"
+                env["OPENAI_API_BASE"] = base_url
+            else:
+                env.setdefault("ANTHROPIC_API_KEY", "inkspren-local")
+                env["ANTHROPIC_API_BASE"] = base_url
             # Allow Harbor's `git clone` of gated HuggingFace datasets (e.g. datacurve/deep-swe)
             # to authenticate using the user's existing ~/.cache/huggingface/token without prompting.
-            hf_tok_path = Path.home() / ".cache" / "huggingface" / "token"
+            hf_tok_path = Path.home() / ".cache/huggingface" / "token"
             if hf_tok_path.exists():
                 env.setdefault("GIT_TERMINAL_PROMPT", "0")
                 env["GIT_CONFIG_COUNT"] = "1"
@@ -465,10 +582,11 @@ def main() -> int:
                 recs = ingest_harbor_job(
                     job_dir=job_dir,
                     suite_key=args.suite,
-                    arm=args.arm,
+                    arm=effective_arm,
                     effort=args.effort,
+                    albedo_model=args.albedo_model,
                 )
-                save_records(args.suite, args.arm, args.effort, recs)
+                save_records(args.suite, effective_arm, args.effort, recs)
                 if args.rebuild_report:
                     subprocess.run(
                         [sys.executable, str(REPO_ROOT / "benchmarks" / "report" / "build_report.py")],
@@ -476,6 +594,8 @@ def main() -> int:
                     )
             return rc
         finally:
+            if bridge_srv is not None:
+                bridge_srv.shutdown()
             if server_proc is not None and server_proc.poll() is None:
                 server_proc.send_signal(signal.SIGTERM)
                 try:

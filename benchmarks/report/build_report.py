@@ -998,7 +998,7 @@ def render_html(data: dict[str, Any]) -> str:
         arm = str(cfg.get("arm", "kv8_default"))
         eff = str(cfg.get("effort", "medium"))
         s_slug = _slug(r["suite"])
-        if cfg.get("kv_mode") == "remote_api" and "luna" in str(r.get("model", "")).lower():
+        if "luna" in str(r.get("model", "")).lower():
             luna_by_suite_effort[(s_slug, eff)].append(r)
         elif arm == "kv8_default":
             local_by_suite_effort[(s_slug, eff)].append(r)
@@ -1073,17 +1073,27 @@ def render_html(data: dict[str, Any]) -> str:
                 return vals
         return None
 
-    def _fmt_eff_inline(vals: list[dict[str, Any]]) -> str:
-        return '<span class="eff-sep">/</span>'.join(
-            f'<span class="eff-item" title="{esc(v["tip"])}"><strong>{esc(v["pct_str"])}</strong></span>'
-            for v in vals
-        )
+    def _fmt_eff_inline(vals: list[dict[str, Any]], row_best: float | None = None) -> str:
+        parts = []
+        for v in vals:
+            is_best = row_best is not None and round(v["pct"], 1) >= row_best - 1e-6
+            bcls = " row-best" if is_best else ""
+            parts.append(
+                f'<span class="eff-item eff-{esc(v["eff"])}{bcls}" title="{esc(v["tip"])}"><span>{esc(v["pct_str"])}</span></span>'
+            )
+        return '<span class="eff-sep">/</span>'.join(parts)
 
-    def _fmt_stratified_cell(vals: list[dict[str, Any]] | None, *, css: str, pending_text: str) -> str:
+    def _fmt_stratified_cell(
+        vals: list[dict[str, Any]] | None,
+        *,
+        css: str,
+        pending_text: str,
+        row_best: float | None = None,
+    ) -> str:
         if not vals:
             return f'<td class="num {css} pending">{esc(pending_text)}</td>'
         all_tip = " · ".join(v["tip"] for v in vals)
-        return f'<td class="num {css}"><span class="eff-row" title="{esc(all_tip)}">{_fmt_eff_inline(vals)}</span></td>'
+        return f'<td class="num {css}"><span class="eff-row" title="{esc(all_tip)}">{_fmt_eff_inline(vals, row_best)}</span></td>'
 
     matched_local = sum(1 for row in MODEL_BENCHMARK_REFERENCE["rows"] if _find_stratified(local_suite_scores, row["benchmark"]))
     matched_luna = sum(1 for row in MODEL_BENCHMARK_REFERENCE["rows"] if _find_stratified(luna_suite_scores, row["benchmark"]))
@@ -1111,7 +1121,12 @@ def render_html(data: dict[str, Any]) -> str:
         'Inkling-2-Mini-UD-IQ3_XXS (<code>KV8</code> default, auto-migrating older full-attention pages to sparse <code>KV4</code> under VRAM pressure) measured locally.</li>'
         f'<li><span class="swatch swatch-ref"></span><strong>Same-harness API ref ({matched_luna} suites):</strong> '
         'GPT-6 Luna via albedo proxy, shown in ascending effort order (<code>med / high / xhigh</code>; <code>Apex 2025</code> omits <code>xhigh</code> because olympiad chains exceed the upstream 900s Codex SSE stream ceiling). Unshaded columns are upstream published baselines.</li>'
-        '<li><strong>Effort calibration &amp; uncertainty:</strong> <code>inkspren</code> maps effort onto Inkling 2\'s <code>0..0.99</code> scale '
+        '<li><strong>Effort color key (both local &amp; Luna):</strong> '
+        '<span class="eff-item eff-low"><strong>low</strong></span> · '
+        '<span class="eff-item eff-med"><strong>med</strong></span> · '
+        '<span class="eff-item eff-high"><strong>high</strong></span> · '
+        '<span class="eff-item eff-xhigh"><strong>xhigh</strong></span>. '
+        '<code>inkspren</code> maps effort onto Inkling 2\'s <code>0..0.99</code> scale '
         '(<code>low=0.2</code>, <code>med=0.7</code>, <code>high=0.9</code> default, <code>xhigh=0.99</code>), so Inkling <code>med</code> (~10K–45K tok on hard math) aligns closer to Luna <code>xhigh</code> than <code>med</code>. '
         'Hover any benchmark name or measured score for harness details, exact <code>passed/n</code> counts, and <strong>95% Wilson CIs</strong> (non-zero on full sets due to single-seed <code>pass@1</code> sampling variance, wider on stratified sub-samples like <code>LongBench v2</code> <code>n=24/503</code>).</li>'
         '</ul>'
@@ -1120,15 +1135,21 @@ def render_html(data: dict[str, Any]) -> str:
     ci_plot_entries: list[dict[str, Any]] = []
     for row in MODEL_BENCHMARK_REFERENCE["rows"]:
         scores = row["scores"]
-        valid = [v for v in scores.values() if isinstance(v, (int, float))]
-        best = max(valid) if valid else None
+        valid = [float(v) for v in scores.values() if isinstance(v, (int, float))]
         local_vals = _find_stratified(local_suite_scores, row["benchmark"])
+        luna_vals = _find_stratified(luna_suite_scores, row["benchmark"])
+        all_row_nums = (
+            [round(v, 1) for v in valid]
+            + [round(v["pct"], 1) for v in (local_vals or [])]
+            + [round(v["pct"], 1) for v in (luna_vals or [])]
+        )
+        best = max(all_row_nums) if all_row_nums else None
         local_cell = _fmt_stratified_cell(
             local_vals,
             css="col-local",
             pending_text="pending",
+            row_best=best,
         )
-        luna_vals = _find_stratified(luna_suite_scores, row["benchmark"])
         total_n = row.get("total_tasks")
         if local_vals or luna_vals:
             loc_best = local_vals[-1] if local_vals else None
@@ -1164,8 +1185,9 @@ def render_html(data: dict[str, Any]) -> str:
         for m in ref_models:
             v = scores.get(m["id"])
             if m["id"] == "gpt_6_luna_ref" and luna_vals:
+                pub_cls = " best" if (best is not None and v is not None and round(float(v), 1) >= best - 1e-6) else ""
                 pub_part = (
-                    f'<span class="pub-item" title="Published baseline: {v:.1f}%">pub {v:.1f}%</span>'
+                    f'<span class="pub-item{pub_cls}" title="Published baseline: {v:.1f}%">pub {v:.1f}%</span>'
                     f'<span class="eff-sep">│</span>'
                     if v is not None
                     else ""
@@ -1174,12 +1196,12 @@ def render_html(data: dict[str, Any]) -> str:
                 if _slug(row["benchmark"]) == "apex_2025" and not any(item["eff"] == "xhigh" for item in luna_vals):
                     all_tip += " · xhigh omitted (>900s upstream Codex SSE cutoff)"
                 cells.append(
-                    f'<td class="num"><span class="cell-replicated" title="{esc(all_tip)}">{pub_part}{_fmt_eff_inline(luna_vals)}</span></td>'
+                    f'<td class="num"><span class="cell-replicated" title="{esc(all_tip)}">{pub_part}{_fmt_eff_inline(luna_vals, best)}</span></td>'
                 )
             elif v is None:
                 cells.append('<td class="num muted">—</td>')
             else:
-                cls = " best" if (best is not None and v == best) else ""
+                cls = " best" if (best is not None and round(float(v), 1) >= best - 1e-6) else ""
                 cells.append(f'<td class="num{cls}">{v:.1f}%</td>')
         ref_rows.append(f'<tr data-cat="{esc(row["category"])}">' + "".join(cells) + "</tr>")
 
@@ -1220,7 +1242,7 @@ def render_html(data: dict[str, Any]) -> str:
         if errs:
             score_s += f" · {errs} err"
         is_remote = any(g.get("config", {}).get("kv_mode") == "remote_api" for g in grp)
-        model_lbl = f'{esc(model)} <span class="ref-badge">API ref †</span>' if is_remote else esc(model)
+        model_lbl = f'{esc(model)} <span class="ref-badge">API ref</span>' if is_remote else esc(model)
         arm_lbl = f'<code>{esc(arm)}</code>' + (f' <span class="eff-tag">{esc(eff)}</span>' if eff else "")
         row_cls = ' class="row-ref"' if is_remote else ""
         score_html = f'<strong>{esc(score_s)}</strong>' + (f'<div class="th-sub">{esc(score_sub)}</div>' if score_sub else "")
@@ -1411,10 +1433,19 @@ th.num, td.num {{ text-align: right; font-family: var(--font-mono); white-space:
 .col-local {{ background: var(--bg-tint); border-left: 1px solid var(--rule); border-right: 1.5px solid var(--rule-strong); }}
 .cell-replicated {{ display: inline-flex; align-items: baseline; gap: 3px; white-space: nowrap; background: color-mix(in srgb, var(--accent) 7%, var(--bg)); border-radius: 3px; padding: 2px 6px; font-size: 0.82rem; }}
 .eff-row {{ display: inline-flex; align-items: baseline; gap: 3px; white-space: nowrap; font-size: 0.84rem; }}
-.eff-item {{ cursor: help; }}
-.eff-item strong {{ border-bottom: 1px dotted var(--rule-strong); }}
+.eff-item {{ cursor: help; font-weight: 400; }}
+.eff-item > span {{ border-bottom: 1px dotted currentColor; }}
+.eff-item.row-best {{ font-weight: 700; }}
+.eff-low {{ color: var(--ink-dim); }}
+.eff-med {{ color: #9a6700; }}
+.eff-high {{ color: #2f7a6d; }}
+.eff-xhigh {{ color: #7b4b94; }}
+[data-theme="dark"] .eff-med {{ color: #d4a054; }}
+[data-theme="dark"] .eff-high {{ color: #5fb3a2; }}
+[data-theme="dark"] .eff-xhigh {{ color: #b88fd0; }}
 .eff-sep {{ color: var(--ink-faint); font-size: 0.76rem; }}
 .pub-item {{ font-size: 0.74rem; color: var(--ink-dim); cursor: help; }}
+.pub-item.best {{ color: var(--accent); font-weight: 700; }}
 .eff-tag {{ display: inline-block; font-family: var(--font-mono); font-size: 0.68rem; color: var(--ink-dim); background: var(--bg-tint); border: 1px solid var(--rule); border-radius: 3px; padding: 0 3px; vertical-align: baseline; }}
 .ref-badge {{ display: inline-block; font-family: var(--font-mono); font-size: 0.68rem; color: var(--accent); border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); border-radius: 3px; padding: 0 4px; margin-left: 4px; vertical-align: middle; }}
 tr.row-ref td {{ background: color-mix(in srgb, var(--accent) 3.5%, var(--bg)); }}

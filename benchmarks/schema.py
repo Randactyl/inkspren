@@ -141,8 +141,8 @@ ENGINE_REFERENCE_BASELINES: list[dict[str, Any]] = [
 # plus published GPT-6 Luna scores (OpenAI / Terminal-Bench / DeepSWE / Vals.ai).
 MODEL_BENCHMARK_REFERENCE: dict[str, Any] = {
     "models": [
-        {"id": "inkling_2_mini_ref", "label": "Inkling 2 Mini (stock)", "params": "5.4B / 26.4B"},
-        {"id": "gpt_6_luna_ref", "label": "GPT-6 Luna", "params": "via Codex"},
+        {"id": "inkling_2_mini_ref", "label": "Inkling 2 Mini", "params": "5.4B / 26.4B (stock, NVFP4)"},
+        {"id": "gpt_6_luna_ref", "label": "GPT-6 Luna", "params": "unknown size/config (via Codex sub)"},
         {"id": "qwen3_8_27b", "label": "Qwen3.8-27B", "params": "27.0B dense"},
         {"id": "nemotron_3_5_super", "label": "Nemotron 3.5 Super VL", "params": "12.0B / 124.5B"},
         {"id": "muse_glimmer", "label": "Muse Glimmer", "params": "30.0B dense"},

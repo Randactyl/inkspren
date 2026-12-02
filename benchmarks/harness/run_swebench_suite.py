@@ -64,6 +64,7 @@ def litellm_registry_payload(model_id: str, provider: str = "anthropic") -> dict
         "supports_function_calling": True,
         "supports_parallel_function_calling": True,
         "supports_prompt_caching": True,
+        "supports_reasoning": True,
     }
     return {model_id: entry, f"{provider}/{model_id}": entry}
 
@@ -245,6 +246,8 @@ def main() -> int:
                 "-c",
                 "model.model_kwargs.custom_llm_provider=custom_openai",
                 "-c",
+                'model.model_kwargs.allowed_openai_params=["reasoning_effort"]',
+                "-c",
                 f"model.model_kwargs.reasoning_effort={args.effort}",
             ])
         else:
@@ -310,6 +313,7 @@ def main() -> int:
                             "harness": "mini-swe-agent==2.4.6",
                             "network": "none",
                             "step_limit": args.step_limit,
+                            **({"kv_mode": "remote_api"} if use_albedo else {}),
                         },
                         metrics={
                             "passed": passed,
