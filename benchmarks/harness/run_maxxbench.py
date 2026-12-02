@@ -245,25 +245,43 @@ def run_one_polytoken_task(
 
 def run_pier_mode(args: argparse.Namespace) -> int:
     ensure_seed0_16()
-    albedo_url, albedo_tok = harbor_mod.load_albedo_daemon()
-    port = harbor_mod.pick_free_port("172.17.0.1")
-    use_alias = "codex" in args.albedo_model.lower()
-    bridge = harbor_mod.start_albedo_bridge(
-        "172.17.0.1",
-        port,
-        albedo_url,
-        albedo_tok,
-        rewrite_model=args.albedo_model if use_alias else "",
-    )
-    bridge_url = f"http://172.17.0.1:{port}/v1"
-    print(f"[maxxbench-pier] albedo bridge listening on {bridge_url} -> {albedo_url}", flush=True)
+    use_nw_direct = args.albedo_model.startswith("neuralwatt/")
+    bridge = None
+    run_env = os.environ.copy()
+    if use_nw_direct:
+        nw_key = pt_mod._load_host_polytoken_static_key("neuralwatt")
+        if not nw_key:
+            raise RuntimeError("Could not find providers.neuralwatt.auth.key in ~/.config/polytoken/config.yaml")
+        base_url = "https://api.neuralwatt.com/v1"
+        short_model = args.albedo_model.split("/", 1)[-1]
+        model_arg = f"openai/{short_model}"
+        run_env["OPENAI_API_KEY"] = nw_key
+        run_env["OPENAI_BASE_URL"] = base_url
+        run_env["OPENAI_API_BASE"] = base_url
+        print(f"[maxxbench-pier] direct HTTPS to {base_url} (model={model_arg}, model_class=litellm)", flush=True)
+    else:
+        albedo_url, albedo_tok = harbor_mod.load_albedo_daemon()
+        port = harbor_mod.pick_free_port("172.17.0.1")
+        use_alias = "codex" in args.albedo_model.lower()
+        bridge = harbor_mod.start_albedo_bridge(
+            "172.17.0.1",
+            port,
+            albedo_url,
+            albedo_tok,
+            rewrite_model=args.albedo_model if use_alias else "",
+        )
+        base_url = f"http://172.17.0.1:{port}/v1"
+        model_arg = "openai/albedo-chat-model" if use_alias else f"openai/{args.albedo_model}"
+        run_env["OPENAI_API_KEY"] = "albedo-bridge"
+        run_env["OPENAI_BASE_URL"] = base_url
+        run_env["OPENAI_API_BASE"] = base_url
+        print(f"[maxxbench-pier] albedo bridge listening on {base_url} -> {albedo_url}", flush=True)
 
     slug = re.sub(r"[^a-zA-Z0-9._-]+", "_", args.albedo_model).strip("_")
     ts = time.strftime("%Y%m%d_%H%M%S")
     job_name = f"maxxbench_{slug}_{args.effort}_{ts}"
     jobs_dir = harbor_mod.HARBOR_JOBS_ROOT
     jobs_dir.mkdir(parents=True, exist_ok=True)
-    model_arg = "openai/albedo-chat-model" if use_alias else f"openai/{args.albedo_model}"
 
     try:
         with tempfile.TemporaryDirectory(prefix="inkspren_mb_") as td:
@@ -281,18 +299,17 @@ def run_pier_mode(args: argparse.Namespace) -> int:
                 "supports_prompt_caching": True,
                 "supports_reasoning": True,
             }
-            reg_path.write_text(
-                json.dumps(
-                    {
-                        args.albedo_model: entry,
-                        f"openai/{args.albedo_model}": entry,
-                        "albedo-chat-model": entry,
-                        "openai/albedo-chat-model": entry,
-                    },
-                    indent=2,
-                ),
-                encoding="utf-8",
-            )
+            reg_dict = {
+                args.albedo_model: entry,
+                f"openai/{args.albedo_model}": entry,
+                "albedo-chat-model": entry,
+                "openai/albedo-chat-model": entry,
+            }
+            if use_nw_direct:
+                short_model = args.albedo_model.split("/", 1)[-1]
+                reg_dict[short_model] = entry
+                reg_dict[f"openai/{short_model}"] = entry
+            reg_path.write_text(json.dumps(reg_dict, indent=2), encoding="utf-8")
             cmd = [
                 "uv", "run", "run.py", "run",
                 "-p", str(MAXXBENCH_16_DIR),
@@ -303,20 +320,21 @@ def run_pier_mode(args: argparse.Namespace) -> int:
                 "--n-concurrent", str(args.n_concurrent),
                 "--force-build",
                 "--timeout-multiplier", "2.0",
-                "--ae", "OPENAI_API_KEY=albedo-bridge",
-                "--ae", f"OPENAI_BASE_URL={bridge_url}",
-                "--ae", f"OPENAI_API_BASE={bridge_url}",
+                "--ae", f"OPENAI_BASE_URL={base_url}",
+                "--ae", f"OPENAI_API_BASE={base_url}",
+                "--ak", "model_class=litellm",
                 "--ak", f"reasoning_effort={args.effort}",
                 "--ak", "cost_limit=0",
                 "--ak", "max_tokens=128000",
                 "--ak", f"litellm_model_registry_file={reg_path}",
             ]
             print("[maxxbench-pier] launching:\n  " + " ".join(cmd), flush=True)
-            rc = subprocess.run(cmd, cwd=str(MAXXBENCH_REPO)).returncode
+            rc = subprocess.run(cmd, cwd=str(MAXXBENCH_REPO), env=run_env).returncode
             print(f"[maxxbench-pier] Pier exited with code {rc}", flush=True)
     finally:
-        bridge.shutdown()
-        bridge.server_close()
+        if bridge is not None:
+            bridge.shutdown()
+            bridge.server_close()
 
     job_dir = jobs_dir / job_name
     out_jsonl = schema.RESULTS_DIR / f"eval_maxxbench_{slug}_{args.effort}.jsonl"
