@@ -1131,10 +1131,12 @@ def render_html(data: dict[str, Any]) -> str:
     local_note_html = (
         '<ul class="legend-list">'
         'Subsets are chosen as fairly as possible, either stratified, chosing n from each level of difficulty, chosing every nth problem/task, or at random selected once for all models, of the set of problems/tasks I can get ready access to (either public or authenicated open access). All models see the same set of problems for each benchmark. Whether that subset is easier or harder than average can affect results relative to published fully sampled results, in addition to run-to-run variance, but should make local runs directly comparable, accounting for n=1 sample size.</li>'
-        f'<li><span class="swatch swatch-local"></span><strong>Local RX 9070 XT ({matched_local}/{len(MODEL_BENCHMARK_REFERENCE["rows"])} suites):</strong> '
+        f'<li></span><strong>Local RX 9070 XT ({matched_local}/{len(MODEL_BENCHMARK_REFERENCE["rows"])} suites):</strong> '
         'Inkling-2-Mini-UD-IQ3_XXS (<code>KV8</code> default, auto-migrating older full-attention pages to sparse <code>KV4</code> under VRAM pressure) measured locally.</li>'
-        f'<li><span class="swatch swatch-ref"></span><strong>Same-harness API ref ({matched_luna} suites):</strong> '
-        'GPT-6 Luna via albedo proxy, shown in ascending effort order (<code>med / high / xhigh</code>; <code>Apex 2025</code> omits <code>xhigh</code> because olympiad chains exceed the upstream 900s Codex SSE stream ceiling). Unshaded columns are upstream published baselines.</li>'
+        f'<li></span><strong>Same-harness API ref ({matched_luna} suites):</strong> '
+        'GPT-6 Luna via albedo proxy, shown in ascending effort order (<code>med / high / xhigh</code>; <code>Apex 2025</code> omits <code>xhigh</code> because olympiad chains exceed the upstream 900s Codex SSE stream ceiling). Unshaded columns are other models.</li>'
+        '<li><strong>Note: </strong> '
+        'DeepSWE benchmark results for Luna were obtained in Polytoken, as a direct result of it getting literal zeros using the default (admittedly terrible, but sheesh girl, a bit of resilience) harness.</li>'
         '<li><strong>Effort color key (both local &amp; Luna):</strong> '
         '<span class="eff-item eff-low"><strong>low</strong></span> · '
         '<span class="eff-item eff-med"><strong>med</strong></span> · '
@@ -1143,6 +1145,7 @@ def render_html(data: dict[str, Any]) -> str:
         '<code>inkspren</code> maps effort onto Inkling 2\'s <code>0..0.99</code> scale '
         '(<code>low=0.2</code>, <code>med=0.7</code>, <code>high=0.9</code> default, <code>xhigh=0.99</code>), so Inkling <code>med</code> (~10K–45K tok on hard math) aligns closer to Luna <code>xhigh</code> than <code>med</code>. '
         'Hover any benchmark name or measured score for harness details, exact <code>passed/n</code> counts, and <strong>95% Wilson CIs</strong> (non-zero on full sets due to single-seed <code>pass@1</code> sampling variance, wider on stratified sub-samples like <code>LongBench v2</code> <code>n=24/503</code>).</li>'
+
         '</ul>'
     )
     ref_rows = []
