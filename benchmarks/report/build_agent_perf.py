@@ -483,8 +483,10 @@ def main() -> None:
         title_aria="Inky live agent decode throughput vs context length",
     )
 
-    # Chart 2: Cross-Model Single-Turn E2E Throughput vs Total Context (AIME/Apex/HLE/LongBench/MRCR)
-    edges_cross = [0, 8_000, 20_000, 40_000, 80_000, 130_000, 200_000, 280_000, 380_000, 530_000]
+    # Chart 2: Cross-Model Reasoning-Chain Throughput vs Output Length (AIME/Apex/HLE only,
+    # excluding prefill-dominated LongBench/MRCR where 250K prefill dwarfs a 500-tok answer).
+    reasoning_suites = {"eval_aime_2025", "eval_aime_2026", "eval_apex_2025", "eval_hle_diamond"}
+    edges_cross = [0, 4_000, 10_000, 20_000, 40_000, 70_000, 110_000, 170_000]
     model_colors = {
         "inkspren IQ3 (RX 9070 XT)": "#1d4ed8",
         "GPT-6 Luna": "#9a6700",
@@ -494,25 +496,25 @@ def main() -> None:
     for mname, col in model_colors.items():
         mpts = [
             (
-                p["total_tok"],
+                p["out_tok"],
                 p["tok_s"],
-                f'{mname} · {p["suite"].removeprefix("eval_")} ({p["effort"]}) · in={fmt_k(p["in_tok"])} out={fmt_k(p["out_tok"])} · {p["tok_s"]:.1f} tok/s ({p["wall_s"]:.1f}s)',
+                f'{mname} · {p["suite"].removeprefix("eval_")} ({p["effort"]}) · out={fmt_k(p["out_tok"])} · {p["tok_s"]:.1f} tok/s ({p["wall_s"]:.1f}s)',
             )
             for p in single_pts
-            if p["model"] == mname
+            if p["model"] == mname and p["suite"] in reasoning_suites and p["out_tok"] >= 200
         ]
         mbins = bin_points([(x, y) for x, y, _ in mpts], edges_cross)
         cross_series.append({"label": f"{mname} (n={len(mpts)})", "color": col, "points": mpts, "bins": mbins})
 
     fig_cross = svg_scatter_scaling(
         series=cross_series,
-        x_max=530_000,
+        x_max=170_000,
         y_max=220.0,
-        x_ticks=[0, 100_000, 200_000, 300_000, 400_000, 500_000],
+        x_ticks=[0, 25_000, 50_000, 75_000, 100_000, 125_000, 150_000],
         y_ticks=[0, 50, 100, 150, 200],
-        x_label="Total Context (input + output tokens)",
-        y_label="Effective E2E Throughput (out tok / wall s)",
-        title_aria="Cross-model throughput vs context length across single-turn eval suites",
+        x_label="Generated Reasoning Chain Length (output tokens)",
+        y_label="Effective Decode Throughput (out tok / wall s)",
+        title_aria="Cross-model reasoning throughput vs chain length across AIME, Apex, and HLE-Diamond",
     )
 
     fig_timeline = svg_long_turn_timeline(ticks)
@@ -664,9 +666,9 @@ code {{ font-family: var(--font-mono); font-size: 0.82em; background: var(--bg-t
   </section>
 
   <section>
-    <h2>2. Single-Turn E2E Throughput vs. Context: Local Inky vs. Hosted Frontier Models</h2>
+    <h2>2. Reasoning-Chain Throughput vs. Output Length: Local Inky vs. Hosted Frontier Models</h2>
     <p class="note">
-      Effective end-to-end throughput (<code>output_tokens / wall_s</code>, including prompt prefill and API queue latency) across <code>AIME 2025/2026</code>, <code>Apex 2025</code>, <code>HLE-Diamond</code>, <code>LongBench v2</code>, and <code>MRCR v2</code> (up to 516K tokens). Local <code>inkspren</code> on one RX 9070 XT consistently matches or beats hosted Flex/Codex endpoints on long reasoning chains.
+      Effective decode throughput (<code>output_tokens / wall_s</code>) on decode-dominated reasoning chains (<code>AIME 2025/2026</code>, <code>Apex 2025</code>, <code>HLE-Diamond</code>; excluding prefill-dominated <code>LongBench v2</code> and <code>MRCR v2</code> where 250K–516K prompt prefill dwarfs short answers — those appear in Table 4 below).
     </p>
     {fig_cross}
   </section>
