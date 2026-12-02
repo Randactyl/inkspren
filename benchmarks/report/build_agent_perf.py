@@ -560,6 +560,7 @@ def main() -> None:
             f'GPT-6 Luna · {r["suite"]} ({r["task"]}) · pos={r["pos"]:,} gen={r["gen"]:,} · {r["decode_tok_s"]:.1f} tok/s ({r["decode_s"]:.1f}s)',
         )
         for r in hosted_turns.get("GPT-6 Luna", [])
+        if r["gen"] >= 500
     ]
     ds41_agent_pts = [
         (
@@ -568,6 +569,7 @@ def main() -> None:
             f'DeepSeek V4.1 Flash · {r["suite"]} ({r["task"]}) · pos={r["pos"]:,} gen={r["gen"]:,} · {r["decode_tok_s"]:.1f} tok/s ({r["decode_s"]:.1f}s)',
         )
         for r in hosted_turns.get("DeepSeek V4.1 Flash", [])
+        if r["gen"] >= 1000
     ]
 
     edges_inky = [0, 8_000, 16_000, 32_000, 48_000, 64_000, 96_000, 128_000, 160_000, 200_000, 250_000, 300_000, 370_000]
@@ -600,16 +602,15 @@ def main() -> None:
         series=[
             {"label": f"Inky live · KV8 (n={len(kv8_ticks)})", "color": "#1d4ed8", "points": kv8_ticks, "bins": kv8_bins},
             {"label": f"Inky live · KV4 sparse (n={len(kv4_ticks)})", "color": "#2f7a6d", "points": kv4_ticks, "bins": kv4_bins},
-            {"label": f"GPT-6 Luna agent turns (n={len(luna_agent_pts)})", "color": "#9a6700", "points": luna_agent_pts, "bins": luna_agent_bins},
-            {"label": f"DeepSeek V4.1 Flash turns (n={len(ds41_agent_pts)})", "color": "#7b4b94", "points": ds41_agent_pts, "bins": ds41_agent_bins},
+            {"label": f"GPT-6 Luna turns ≥500 tok (n={len(luna_agent_pts)})", "color": "#9a6700", "points": luna_agent_pts, "bins": luna_agent_bins},
         ],
         x_max=370_000,
         y_max=220.0,
         x_ticks=[0, 50_000, 100_000, 150_000, 200_000, 250_000, 300_000, 350_000],
         y_ticks=[0, 40, 80, 120, 160, 200],
         x_label="Context Length / Position (tokens)",
-        y_label="Per-Turn Decode / API Throughput (tok/s)",
-        title_aria="Live agent decode throughput vs context length across Inky, GPT-6 Luna, and DeepSeek V4.1 Flash",
+        y_label="Per-Turn Decode Throughput (tok/s)",
+        title_aria="Live agent decode throughput vs context length across Inky and GPT-6 Luna",
     )
 
     # Chart 2: Cross-Model Reasoning-Chain Throughput vs Output Length (AIME/Apex/HLE only,
@@ -804,9 +805,9 @@ code {{ font-family: var(--font-mono); font-size: 0.82em; background: var(--bg-t
   </div>
 
   <section>
-    <h2>1. Live Agent Decode Throughput vs. Context Length (Inky vs. Luna &amp; DeepSeek)</h2>
+    <h2>1. Live Agent Decode Throughput vs. Context Length (Inky vs. GPT-6 Luna)</h2>
     <p class="note">
-      Every dot is a real measured agent turn or 5-second decode heartbeat: <strong>Inky</strong> resident <code>KV8</code> (blue) and auto-migrated sparse <code>KV4</code> (teal), alongside per-turn API throughput (excluding bash/tool execution time) for <strong>GPT-6 Luna</strong> (ochre) and <strong>DeepSeek V4.1 Flash Flex</strong> (plum) across SWE-bench Verified and Terminal-Bench v2.1. Solid lines show binned medians.
+      Real measured agent decode speed: <strong>Inky</strong> resident <code>KV8</code> (blue) and auto-migrated sparse <code>KV4</code> (teal), alongside <strong>GPT-6 Luna</strong> decode-dominated turns (≥500 output tokens, ochre, ~48–52 tok/s). DeepSeek V4.1 Flash Flex is omitted from this chart because Neuralwatt Flex queue waits dominate short tool-call turns without TTFT logging (its long reasoning chains appear in Chart 2).
     </p>
     {fig_inky_agent}
     <div class="tbl-scroll">
