@@ -987,19 +987,20 @@ def render_html(data: dict[str, Any]) -> str:
     effort_order = {"low": 0, "medium": 1, "high": 2, "xhigh": 3}
     effort_short = {"low": "low", "medium": "med", "high": "high", "xhigh": "xhigh"}
 
-    local_suite_scores: dict[str, list[tuple[str, str]]] = {}
-    luna_suite_scores: dict[str, list[tuple[str, str]]] = {}
-
     local_by_suite_effort: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     luna_by_suite_effort: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    ds41_by_suite_effort: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
 
     for r in data["agent"]:
         cfg = r.get("config", {})
         arm = str(cfg.get("arm", "kv8_default"))
         eff = str(cfg.get("effort", "medium"))
         s_slug = _slug(r["suite"])
-        if "luna" in str(r.get("model", "")).lower():
+        m_low = str(r.get("model", "")).lower()
+        if "luna" in m_low:
             luna_by_suite_effort[(s_slug, eff)].append(r)
+        elif "deepseek-v4.1-flash" in m_low or "deepseek_v4.1_flash" in m_low:
+            ds41_by_suite_effort[(s_slug, eff)].append(r)
         elif arm == "kv8_default":
             local_by_suite_effort[(s_slug, eff)].append(r)
 
@@ -1051,6 +1052,11 @@ def render_html(data: dict[str, Any]) -> str:
 
     local_suite_scores = _summarize_stratified(local_by_suite_effort)
     luna_suite_scores = _summarize_stratified(luna_by_suite_effort)
+    ds41_suite_scores = _summarize_stratified(ds41_by_suite_effort)
+    replicated_ref_tables: dict[str, dict[str, list[dict[str, Any]]]] = {
+        "gpt_6_luna_ref": luna_suite_scores,
+        "deepseek_v4_1_flash": ds41_suite_scores,
+    }
 
     def _find_stratified(
         table: dict[str, list[dict[str, Any]]], bench_name: str
@@ -1145,13 +1151,20 @@ def render_html(data: dict[str, Any]) -> str:
         valid = [float(v) for v in scores.values() if isinstance(v, (int, float))]
         local_vals = _find_stratified(local_suite_scores, row["benchmark"])
         luna_vals = _find_stratified(luna_suite_scores, row["benchmark"])
+        rep_vals_by_model = {
+            mid: _find_stratified(tbl, row["benchmark"])
+            for mid, tbl in replicated_ref_tables.items()
+        }
         all_row_nums = (
             [round(v, 1) for v in valid]
             + [round(v["pct"], 1) for v in (local_vals or [])]
-            + [round(v["pct"], 1) for v in (luna_vals or [])]
+            + [round(v["pct"], 1) for vals in rep_vals_by_model.values() for v in (vals or [])]
         )
         best = max(all_row_nums) if all_row_nums else None
-        row_has_pub_and_local = bool(luna_vals and scores.get("gpt_6_luna_ref") is not None)
+        row_has_pub_and_local = any(
+            bool(rep_vals_by_model.get(mid)) and scores.get(mid) is not None
+            for mid in replicated_ref_tables
+        )
         local_cell = _fmt_stratified_cell(
             local_vals,
             css="col-local",
@@ -1193,12 +1206,13 @@ def render_html(data: dict[str, Any]) -> str:
         ]
         for m in ref_models:
             v = scores.get(m["id"])
-            if m["id"] == "gpt_6_luna_ref" and luna_vals:
+            rep_vals = rep_vals_by_model.get(m["id"])
+            if rep_vals:
                 pub_cls = " best" if (best is not None and v is not None and round(float(v), 1) >= best - 1e-6) else ""
-                all_tip = " · ".join(item["tip"] for item in luna_vals)
-                if _slug(row["benchmark"]) == "apex_2025" and not any(item["eff"] == "xhigh" for item in luna_vals):
+                all_tip = " · ".join(item["tip"] for item in rep_vals)
+                if m["id"] == "gpt_6_luna_ref" and _slug(row["benchmark"]) == "apex_2025" and not any(item["eff"] == "xhigh" for item in rep_vals):
                     all_tip += " · xhigh omitted (>900s upstream Codex SSE cutoff)"
-                local_pill = f'<span class="cell-replicated" title="{esc(all_tip)}">{_fmt_eff_inline(luna_vals, best)}</span>'
+                local_pill = f'<span class="cell-replicated" title="{esc(all_tip)}">{_fmt_eff_inline(rep_vals, best)}</span>'
                 if v is not None:
                     pub_line = (
                         f'<div class="pub-line">'
@@ -1208,6 +1222,10 @@ def render_html(data: dict[str, Any]) -> str:
                     )
                     cells.append(
                         f'<td class="num"><div class="cell-stack">{pub_line}<div class="local-line">{local_pill}</div></div></td>'
+                    )
+                elif row_has_pub_and_local:
+                    cells.append(
+                        f'<td class="num"><div class="cell-stack"><div class="pub-line" aria-hidden="true">&nbsp;</div><div class="local-line">{local_pill}</div></div></td>'
                     )
                 else:
                     cells.append(f'<td class="num">{local_pill}</td>')
