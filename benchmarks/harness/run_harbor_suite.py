@@ -377,8 +377,17 @@ def ingest_harbor_job(
         out_tok = int(ar.get("n_output_tokens") or 0)
         cache_tok = int(ar.get("n_cache_tokens") or 0)
 
-        passed = (reward_val is not None and reward_val >= 1.0) if exc is None else False
-        status = "ok" if (exc is None and reward_val is not None) else "error"
+        exc_type = str(exc.get("exception_type") or "") if isinstance(exc, dict) else ""
+        exc_valid_reward = bool(
+            isinstance(exc, dict)
+            and (
+                exc_type == "AgentTimeoutError"
+                or (exc.get("policy") or {}).get("has_valid_reward")
+            )
+        )
+        has_grade = reward_val is not None and (exc is None or exc_valid_reward)
+        passed = bool(has_grade and reward_val >= 1.0)
+        status = "ok" if has_grade else "error"
         notes = ""
         if exc:
             notes = str(exc.get("exception_type") or exc.get("exception_message") or exc)[:200]
