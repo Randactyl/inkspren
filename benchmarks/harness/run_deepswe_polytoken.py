@@ -62,10 +62,11 @@ def parse_docker_image(task_dir: Path) -> str:
 
 
 def render_polytoken_config(*, effort: str, max_turns: int) -> str:
-    # Polytoken native catalog:codex provider (uses host ~/.local/share/polytoken/auth mounted ro).
-    spice_map = {"low": 1, "medium": 2, "high": 2, "xhigh": 3}
+    # Polytoken native catalog:codex provider (uses host ~/.local/share/polytoken/auth copied into container).
     cfg = {
         "version": 4,
+        "default_model": "codex/gpt-6-luna",
+        "default_reasoning_effort": effort,
         "providers": {
             "codex": {
                 "kind": {"type": "catalog", "name": "codex"},
@@ -78,7 +79,7 @@ def render_polytoken_config(*, effort: str, max_turns: int) -> str:
             "polytoken:default_model_full": "codex/gpt-6-luna",
         },
         "daemon": {
-            "spice_level": spice_map.get(effort, 2),
+            "spice_level": 2,
             "max_tool_turns": max_turns,
             "send_session_header": True,
             "provider_stream_idle_timeout_secs": 300,
