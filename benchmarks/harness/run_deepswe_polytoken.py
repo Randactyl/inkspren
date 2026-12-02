@@ -61,7 +61,61 @@ def parse_docker_image(task_dir: Path) -> str:
     return m.group(1)
 
 
-def render_polytoken_config(*, effort: str, max_turns: int) -> str:
+def render_polytoken_config(
+    *,
+    effort: str,
+    max_turns: int,
+    inkspren_url: str = "",
+) -> str:
+    if inkspren_url:
+        cfg = {
+            "version": 4,
+            "default_model": "inkspren/inkling-2-mini",
+            "providers": {
+                "inkspren": {
+                    "kind": {"type": "custom_anthropic_compatible"},
+                    "enabled": True,
+                    "url": inkspren_url,
+                    "protocol": "anthropic_messages",
+                    "auth": {"type": "static_key", "key": "inkspren-local"},
+                    "cache_control_strategy": "anthropic_breakpoints",
+                }
+            },
+            "models": {
+                "inkspren/inkling-2-mini": {
+                    "enabled": True,
+                    "provider": "inkspren",
+                    "provider_name": "inkling-2-mini",
+                    "variant": "claude",
+                    "class": "full",
+                    "context_window": 1000000,
+                    "compaction_threshold": 0.8,
+                    "compaction_strategy": "local",
+                    "max_tokens": 131072,
+                    "max_output_tokens_per_turn": 131072,
+                    "tool_loading": "eager",
+                    "supports_vision": True,
+                }
+            },
+            "modelgroups": {
+                "polytoken:default_model_full": "inkspren/inkling-2-mini",
+            },
+            "daemon": {
+                "spice_level": 2,
+                "max_tool_turns": max_turns,
+                "send_session_header": True,
+                "provider_stream_idle_timeout_secs": 600,
+                "disabled_tools": ["subagent", "message_subagent", "web_search", "web_fetch"],
+            },
+            "exec": {
+                "max_turn_wall_secs": 3600,
+                "provider_stream_idle_timeout_secs": 600,
+            },
+            "plugins": {},
+            "mcp_servers": {},
+        }
+        return json.dumps(cfg, indent=2)
+
     # Polytoken native catalog:codex provider (uses host ~/.local/share/polytoken/auth copied into container).
     cfg = {
         "version": 4,
@@ -101,7 +155,8 @@ def run_one_task(
     model_id: str,
     effort: str,
     polytoken_bin: Path,
-    auth_dir: Path,
+    auth_dir: Path | None,
+    inkspren_url: str,
     run_dir: Path,
     max_turns: int,
     timeout_s: int,
@@ -119,7 +174,7 @@ def run_one_task(
     cfg_dir = tlog_dir / "pt_cfg"
     cfg_dir.mkdir(exist_ok=True)
     (cfg_dir / "config.yaml").write_text(
-        render_polytoken_config(effort=effort, max_turns=max_turns),
+        render_polytoken_config(effort=effort, max_turns=max_turns, inkspren_url=inkspren_url),
         encoding="utf-8",
     )
     prompt_file = tlog_dir / "prompt.txt"
@@ -133,43 +188,43 @@ def run_one_task(
     reward_val: float | None = None
 
     try:
-        subprocess.run(
-            [
-                "docker",
-                "run",
-                "-d",
-                "--name",
-                cname,
-                "--network",
-                "bridge",
-                "-v",
-                f"{polytoken_bin}:/usr/local/bin/polytoken:ro",
-                "-v",
-                f"{cfg_dir}:/root/.config/polytoken:ro",
-                "-v",
-                f"{auth_dir}:/tmp/host_pt_auth:ro",
-                "-v",
-                f"{prompt_file}:/tmp/bench_prompt.txt:ro",
-                "-v",
-                f"{task_dir / 'tests'}:/tests:ro",
-                "-v",
-                f"{verifier_logs}:/logs/verifier",
-                "-v",
-                f"{artifacts_dir}:/logs/artifacts",
-                image,
-                "sleep",
-                "infinity",
-            ],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
+        docker_cmd = [
+            "docker",
+            "run",
+            "-d",
+            "--name",
+            cname,
+            "--network",
+            "bridge",
+            "-v",
+            f"{polytoken_bin}:/usr/local/bin/polytoken:ro",
+            "-v",
+            f"{cfg_dir}:/root/.config/polytoken:ro",
+            "-v",
+            f"{prompt_file}:/tmp/bench_prompt.txt:ro",
+            "-v",
+            f"{task_dir / 'tests'}:/tests:ro",
+            "-v",
+            f"{verifier_logs}:/logs/verifier",
+            "-v",
+            f"{artifacts_dir}:/logs/artifacts",
+        ]
+        if auth_dir is not None:
+            docker_cmd.extend(["-v", f"{auth_dir}:/tmp/host_pt_auth:ro"])
+        docker_cmd.extend([image, "sleep", "infinity"])
+        subprocess.run(docker_cmd, check=True, capture_output=True, text=True)
 
-        agent_cmd = (
+        auth_prep = (
             "mkdir -p /root/.local/share/polytoken && cp -a /tmp/host_pt_auth /root/.local/share/polytoken/auth && "
+            if auth_dir is not None
+            else ""
+        )
+        pt_model = "inkspren/inkling-2-mini" if inkspren_url else model_id
+        agent_cmd = (
+            f"{auth_prep}"
             "cd /app 2>/dev/null || cd /testbed 2>/dev/null || true; "
             "HOME=/root XDG_CONFIG_HOME=/root/.config XDG_DATA_HOME=/root/.local/share "
-            f"polytoken exec --accept-license-terms --model {model_id} --max-tool-turns {max_turns} "
+            f"polytoken exec --accept-license-terms --model {pt_model} --max-tool-turns {max_turns} "
             "--print-session-logs < /tmp/bench_prompt.txt"
         )
         ag_res = subprocess.run(
@@ -215,11 +270,11 @@ def run_one_task(
     return schema.make_record(
         suite="eval_deepswe_v1_1",
         task=f"datacurve/{task_name}",
-        model=model_id,
+        model="inkling-2-mini-iq3" if inkspren_url else model_id,
         config={
-            "arm": f"{re.sub(r'[^a-zA-Z0-9._-]+', '_', model_id)}_polytoken",
-            "label": f"{model_id} (polytoken 0.9.11, effort={effort})",
-            "kv_mode": "remote_api",
+            "arm": "kv8_default_polytoken" if inkspren_url else f"{re.sub(r'[^a-zA-Z0-9._-]+', '_', model_id)}_polytoken",
+            "label": f"{'inkspren IQ3' if inkspren_url else model_id} (polytoken 0.9.11, effort={effort})",
+            "kv_mode": "kv8_auto_sparse" if inkspren_url else "remote_api",
             "effort": effort,
             "harness": "polytoken-0.9.11",
         },
@@ -236,6 +291,8 @@ def run_one_task(
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--albedo-model", default="codex/gpt-6-luna")
+    ap.add_argument("--local-inkspren", action="store_true", help="Run against local inkspren serve on single GPU")
+    ap.add_argument("--binary", default=str(REPO_ROOT / "target" / "release" / "inkspren"))
     ap.add_argument("--effort", default="high")
     ap.add_argument("--n-concurrent", type=int, default=4)
     ap.add_argument("--max-turns", type=int, default=150)
@@ -245,35 +302,61 @@ def main() -> int:
     args = ap.parse_args()
 
     polytoken_bin = Path("/home/orual/.local/bin/polytoken")
-    auth_dir = Path.home() / ".local" / "share" / "polytoken" / "auth"
+    auth_dir = None if args.local_inkspren else (Path.home() / ".local" / "share" / "polytoken" / "auth")
+    workers = 1 if args.local_inkspren else max(1, args.n_concurrent)
+
+    ink_proc: subprocess.Popen[bytes] | None = None
+    inkspren_url = ""
+    if args.local_inkspren:
+        port = harbor_mod.pick_free_port("172.17.0.1")
+        inkspren_url = f"http://172.17.0.1:{port}"
+        ink_proc = harbor_mod.start_inkspren_server(
+            binary=Path(args.binary),
+            host="172.17.0.1",
+            port=port,
+            arm="kv8_default",
+            effort=args.effort,
+            log_tokens=False,
+        )
+        harbor_mod.wait_for_server(inkspren_url)
 
     ts = time.strftime("%Y%m%d_%H%M%S")
-    run_dir = OUT_LOGS_ROOT / f"{re.sub(r'[^a-zA-Z0-9._-]+', '_', args.albedo_model)}_{args.effort}_{ts}"
+    slug = "kv8_default" if args.local_inkspren else re.sub(r"[^a-zA-Z0-9._-]+", "_", args.albedo_model)
+    run_dir = OUT_LOGS_ROOT / f"{slug}_{args.effort}_{ts}"
     run_dir.mkdir(parents=True, exist_ok=True)
     tasks = DEEPSWE_16[: args.limit]
-    out_jsonl = schema.RESULTS_DIR / f"eval_deepswe_v1_1_{re.sub(r'[^a-zA-Z0-9._-]+', '_', args.albedo_model)}_polytoken_{args.effort}.jsonl"
+    out_jsonl = schema.RESULTS_DIR / f"eval_deepswe_v1_1_{slug}_polytoken_{args.effort}.jsonl"
 
     recs: list[dict[str, Any]] = []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=args.n_concurrent) as ex:
-        futs = [
-            ex.submit(
-                run_one_task,
-                task_name=t,
-                model_id=args.albedo_model,
-                effort=args.effort,
-                polytoken_bin=polytoken_bin,
-                auth_dir=auth_dir,
-                run_dir=run_dir,
-                max_turns=args.max_turns,
-                timeout_s=args.timeout,
-            )
-            for t in tasks
-        ]
-        for f in concurrent.futures.as_completed(futs):
-            rec = f.result()
-            recs.append(rec)
-            with out_jsonl.open("a", encoding="utf-8") as fh:
-                fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
+            futs = [
+                ex.submit(
+                    run_one_task,
+                    task_name=t,
+                    model_id=args.albedo_model,
+                    effort=args.effort,
+                    polytoken_bin=polytoken_bin,
+                    auth_dir=auth_dir,
+                    inkspren_url=inkspren_url,
+                    run_dir=run_dir,
+                    max_turns=args.max_turns,
+                    timeout_s=args.timeout,
+                )
+                for t in tasks
+            ]
+            for f in concurrent.futures.as_completed(futs):
+                rec = f.result()
+                recs.append(rec)
+                with out_jsonl.open("a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    finally:
+        if ink_proc is not None:
+            ink_proc.terminate()
+            try:
+                ink_proc.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                ink_proc.kill()
 
     ok = [r for r in recs if r["status"] == "ok"]
     passed = sum(1 for r in ok if r["metrics"].get("passed") is True)
