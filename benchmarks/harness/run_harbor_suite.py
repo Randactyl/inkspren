@@ -275,7 +275,10 @@ def build_harbor_cmd(
     spec = SUITES[suite_key]
     agent = spec["agent"]
     use_albedo = bool(albedo_model)
-    model_arg = f"openai/{albedo_model}" if use_albedo else f"anthropic/{DEFAULT_MODEL_ID}"
+    if use_albedo:
+        model_arg = f"custom_openai/{albedo_model}" if agent == "mini-swe-agent" else f"openai/{albedo_model}"
+    else:
+        model_arg = f"anthropic/{DEFAULT_MODEL_ID}"
     api_format = "openai_chat_completions" if use_albedo else "anthropic_messages"
     src_flag = ["-p", spec["path"]] if "path" in spec else ["--repo", spec["repo"]]
     cmd = [
@@ -528,7 +531,7 @@ def main() -> int:
                     "max_output_tokens": 128000,
                     "input_cost_per_token": 0.0,
                     "output_cost_per_token": 0.0,
-                    "litellm_provider": "openai",
+                    "litellm_provider": "custom_openai",
                     "mode": "chat",
                     "supports_function_calling": True,
                     "supports_parallel_function_calling": True,
@@ -536,7 +539,14 @@ def main() -> int:
                     "supports_reasoning": True,
                 }
                 reg_path.write_text(
-                    json.dumps({args.albedo_model: entry, f"openai/{args.albedo_model}": entry}, indent=2),
+                    json.dumps(
+                        {
+                            args.albedo_model: entry,
+                            f"openai/{args.albedo_model}": entry,
+                            f"custom_openai/{args.albedo_model}": entry,
+                        },
+                        indent=2,
+                    ),
                     encoding="utf-8",
                 )
             else:
