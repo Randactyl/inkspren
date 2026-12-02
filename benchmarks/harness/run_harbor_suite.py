@@ -573,8 +573,18 @@ def main() -> int:
         extra_compose: Path | None = None
         if args.network_mode != "compose":
             extra_compose = Path(tmpdir) / "docker-compose-net.yaml"
+            # Suites whose tasks declare `network_mode = "no-network"` attach `main` to
+            # `service:harbor-docker-egress-control-sidecar`; overriding `main` directly
+            # would bypass Harbor's egress firewall and leak internet access. Putting
+            # `network_mode: bridge` on the sidecar keeps the iptables lock intact while
+            # routing through docker0 (172.17.0.1) for the NixOS firewall.
+            net_svc = (
+                "main"
+                if args.suite == "terminal_bench_v2_1"
+                else "harbor-docker-egress-control-sidecar"
+            )
             extra_compose.write_text(
-                f"services:\n  main:\n    network_mode: {args.network_mode}\n",
+                f"services:\n  {net_svc}:\n    network_mode: {args.network_mode}\n",
                 encoding="utf-8",
             )
 
