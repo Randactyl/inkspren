@@ -1089,18 +1089,25 @@ def render_html(data: dict[str, Any]) -> str:
         css: str,
         pending_text: str,
         row_best: float | None = None,
+        align_second_line: bool = False,
     ) -> str:
+        spacer = '<div class="pub-line" aria-hidden="true">&nbsp;</div>' if align_second_line else ""
         if not vals:
+            if align_second_line:
+                return f'<td class="num {css}"><div class="cell-stack">{spacer}<div class="local-line"><span class="eff-row pending">{esc(pending_text)}</span></div></div></td>'
             return f'<td class="num {css} pending">{esc(pending_text)}</td>'
         all_tip = " · ".join(v["tip"] for v in vals)
-        return f'<td class="num {css}"><span class="eff-row" title="{esc(all_tip)}">{_fmt_eff_inline(vals, row_best)}</span></td>'
+        inner = f'<span class="eff-row" title="{esc(all_tip)}">{_fmt_eff_inline(vals, row_best)}</span>'
+        if align_second_line:
+            return f'<td class="num {css}"><div class="cell-stack">{spacer}<div class="local-line">{inner}</div></div></td>'
+        return f'<td class="num {css}">{inner}</td>'
 
     matched_local = sum(1 for row in MODEL_BENCHMARK_REFERENCE["rows"] if _find_stratified(local_suite_scores, row["benchmark"]))
     matched_luna = sum(1 for row in MODEL_BENCHMARK_REFERENCE["rows"] if _find_stratified(luna_suite_scores, row["benchmark"]))
     local_status = (
-        f"local RX 9070 XT · {matched_local}/{len(MODEL_BENCHMARK_REFERENCE['rows'])} measured"
+        f"KV8 (local) · {matched_local}/{len(MODEL_BENCHMARK_REFERENCE['rows'])}"
         if matched_local > 0
-        else "local RX 9070 XT · pending"
+        else "KV8 (local) · pending"
     )
     luna_status = (
         f"same harness · albedo proxy · {matched_luna} suites"
@@ -1109,7 +1116,7 @@ def render_html(data: dict[str, Any]) -> str:
     )
     ref_models = MODEL_BENCHMARK_REFERENCE["models"]
     ref_hdr = (
-        f'<th class="num col-local">inkspren IQ3_XXS · KV8<div class="th-sub">{esc(local_status)}</div></th>'
+        f'<th class="num col-local">inkspren IQ3_XXS<div class="th-sub">{esc(local_status)}</div></th>'
         + "".join(
             f'<th class="num">{esc(m["label"])}<div class="th-sub">{esc(m["params"])}</div></th>'
             for m in ref_models
@@ -1144,11 +1151,13 @@ def render_html(data: dict[str, Any]) -> str:
             + [round(v["pct"], 1) for v in (luna_vals or [])]
         )
         best = max(all_row_nums) if all_row_nums else None
+        row_has_pub_and_local = bool(luna_vals and scores.get("gpt_6_luna_ref") is not None)
         local_cell = _fmt_stratified_cell(
             local_vals,
             css="col-local",
             pending_text="pending",
             row_best=best,
+            align_second_line=row_has_pub_and_local,
         )
         total_n = row.get("total_tasks")
         if local_vals or luna_vals:
@@ -1186,18 +1195,22 @@ def render_html(data: dict[str, Any]) -> str:
             v = scores.get(m["id"])
             if m["id"] == "gpt_6_luna_ref" and luna_vals:
                 pub_cls = " best" if (best is not None and v is not None and round(float(v), 1) >= best - 1e-6) else ""
-                pub_part = (
-                    f'<span class="pub-item{pub_cls}" title="Published baseline: {v:.1f}%">pub {v:.1f}%</span>'
-                    f'<span class="eff-sep">│</span>'
-                    if v is not None
-                    else ""
-                )
                 all_tip = " · ".join(item["tip"] for item in luna_vals)
                 if _slug(row["benchmark"]) == "apex_2025" and not any(item["eff"] == "xhigh" for item in luna_vals):
                     all_tip += " · xhigh omitted (>900s upstream Codex SSE cutoff)"
-                cells.append(
-                    f'<td class="num"><span class="cell-replicated" title="{esc(all_tip)}">{pub_part}{_fmt_eff_inline(luna_vals, best)}</span></td>'
-                )
+                local_pill = f'<span class="cell-replicated" title="{esc(all_tip)}">{_fmt_eff_inline(luna_vals, best)}</span>'
+                if v is not None:
+                    pub_line = (
+                        f'<div class="pub-line">'
+                        f'<span class="pub-item{pub_cls}" title="Published baseline: {v:.1f}%">'
+                        f'<span class="pub-lbl">pub</span> {v:.1f}%'
+                        f'</span></div>'
+                    )
+                    cells.append(
+                        f'<td class="num"><div class="cell-stack">{pub_line}<div class="local-line">{local_pill}</div></div></td>'
+                    )
+                else:
+                    cells.append(f'<td class="num">{local_pill}</td>')
             elif v is None:
                 cells.append('<td class="num muted">—</td>')
             else:
@@ -1431,8 +1444,11 @@ th.num, td.num {{ text-align: right; font-family: var(--font-mono); white-space:
 .muted {{ color: var(--ink-faint); }}
 .best {{ color: var(--accent); font-weight: 700; }}
 .col-local {{ background: var(--bg-tint); border-left: 1px solid var(--rule); border-right: 1.5px solid var(--rule-strong); }}
-.cell-replicated {{ display: inline-flex; align-items: baseline; gap: 3px; white-space: nowrap; background: color-mix(in srgb, var(--accent) 7%, var(--bg)); border-radius: 3px; padding: 2px 6px; font-size: 0.82rem; }}
-.eff-row {{ display: inline-flex; align-items: baseline; gap: 3px; white-space: nowrap; font-size: 0.84rem; }}
+.cell-stack {{ display: inline-flex; flex-direction: column; align-items: flex-end; gap: 3px; }}
+.pub-line {{ line-height: 1.35; min-height: 1.35em; }}
+.local-line {{ line-height: 1.35; }}
+.cell-replicated {{ display: inline-flex; align-items: baseline; gap: 3px; white-space: nowrap; background: color-mix(in srgb, var(--accent) 7%, var(--bg)); border-radius: 3px; padding: 1px 6px; font-size: 0.82rem; line-height: 1.35; }}
+.eff-row {{ display: inline-flex; align-items: baseline; gap: 3px; white-space: nowrap; padding: 1px 0; font-size: 0.82rem; line-height: 1.35; }}
 .eff-item {{ cursor: help; font-weight: 400; }}
 .eff-item > span {{ border-bottom: 1px dotted currentColor; }}
 .eff-item.row-best {{ font-weight: 700; }}
@@ -1444,7 +1460,8 @@ th.num, td.num {{ text-align: right; font-family: var(--font-mono); white-space:
 [data-theme="dark"] .eff-high {{ color: #5fb3a2; }}
 [data-theme="dark"] .eff-xhigh {{ color: #b88fd0; }}
 .eff-sep {{ color: var(--ink-faint); font-size: 0.76rem; }}
-.pub-item {{ font-size: 0.74rem; color: var(--ink-dim); cursor: help; }}
+.pub-item {{ font-size: 0.86rem; color: var(--ink); cursor: help; }}
+.pub-item .pub-lbl {{ font-size: 0.68rem; color: var(--ink-faint); font-weight: 400; margin-right: 2px; }}
 .pub-item.best {{ color: var(--accent); font-weight: 700; }}
 .eff-tag {{ display: inline-block; font-family: var(--font-mono); font-size: 0.68rem; color: var(--ink-dim); background: var(--bg-tint); border: 1px solid var(--rule); border-radius: 3px; padding: 0 3px; vertical-align: baseline; }}
 .ref-badge {{ display: inline-block; font-family: var(--font-mono); font-size: 0.68rem; color: var(--accent); border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); border-radius: 3px; padding: 0 4px; margin-left: 4px; vertical-align: middle; }}
