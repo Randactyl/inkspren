@@ -1462,10 +1462,10 @@ th.num, td.num {{ text-align: right; font-family: var(--font-mono); white-space:
 .muted {{ color: var(--ink-faint); }}
 .best {{ color: var(--accent); font-weight: 700; }}
 .col-local {{ background: var(--bg-tint); border-left: 1px solid var(--rule); border-right: 1.5px solid var(--rule-strong); }}
-.cell-stack {{ display: inline-flex; flex-direction: column; align-items: flex-end; gap: 3px; }}
-.pub-line {{ line-height: 1.35; min-height: 1.35em; }}
-.local-line {{ line-height: 1.35; }}
-.cell-replicated {{ display: inline-flex; align-items: baseline; gap: 3px; white-space: nowrap; background: color-mix(in srgb, var(--accent) 7%, var(--bg)); border-radius: 3px; padding: 1px 6px; font-size: 0.82rem; line-height: 1.35; }}
+.cell-stack {{ display: flex; flex-direction: column; align-items: flex-end; width: 100%; gap: 3px; }}
+.pub-line {{ line-height: 1.35; min-height: 1.35em; text-align: right; }}
+.local-line {{ line-height: 1.35; text-align: right; }}
+.cell-replicated {{ display: inline-flex; align-items: baseline; gap: 3px; white-space: nowrap; background: color-mix(in srgb, var(--accent) 7%, var(--bg)); border-radius: 3px; padding: 1px 6px; margin-right: -6px; font-size: 0.82rem; line-height: 1.35; }}
 .eff-row {{ display: inline-flex; align-items: baseline; gap: 3px; white-space: nowrap; padding: 1px 0; font-size: 0.82rem; line-height: 1.35; }}
 .eff-item {{ cursor: help; font-weight: 400; }}
 .eff-item > span {{ border-bottom: 1px dotted currentColor; }}
