@@ -182,7 +182,13 @@ def load_albedo_daemon() -> tuple[str, str]:
     return url, tok
 
 
-def start_albedo_bridge(host: str, port: int, albedo_url: str, albedo_token: str) -> http.server.ThreadingHTTPServer:
+def start_albedo_bridge(
+    host: str,
+    port: int,
+    albedo_url: str,
+    albedo_token: str,
+    rewrite_model: str = "",
+) -> http.server.ThreadingHTTPServer:
     """Host-side reverse proxy on docker0 (172.17.0.1) forwarding to local albedo proxy
     and injecting the Bearer token without exposing it inside containers."""
     parsed = urllib.parse.urlparse(albedo_url)
@@ -198,6 +204,14 @@ def start_albedo_bridge(host: str, port: int, albedo_url: str, albedo_token: str
         def _forward(self, method: str) -> None:
             length = int(self.headers.get("Content-Length") or 0)
             body = self.rfile.read(length) if length > 0 else b""
+            if rewrite_model and body and "json" in (self.headers.get("Content-Type") or "").lower():
+                try:
+                    obj = json.loads(body)
+                    if isinstance(obj, dict) and "model" in obj:
+                        obj["model"] = rewrite_model
+                        body = json.dumps(obj).encode("utf-8")
+                except Exception:
+                    pass
             path = self.path
             if path.startswith("/v1/"):
                 up_path = "/extensions/proxy" + path
@@ -276,7 +290,10 @@ def build_harbor_cmd(
     agent = spec["agent"]
     use_albedo = bool(albedo_model)
     if use_albedo:
-        model_arg = f"custom_openai/{albedo_model}" if agent == "mini-swe-agent" else f"openai/{albedo_model}"
+        if agent == "mini-swe-agent" and "codex" in albedo_model.lower():
+            model_arg = "openai/albedo-chat-model"
+        else:
+            model_arg = f"openai/{albedo_model}"
     else:
         model_arg = f"anthropic/{DEFAULT_MODEL_ID}"
     api_format = "openai_chat_completions" if use_albedo else "anthropic_messages"
@@ -531,7 +548,7 @@ def main() -> int:
                     "max_output_tokens": 128000,
                     "input_cost_per_token": 0.0,
                     "output_cost_per_token": 0.0,
-                    "litellm_provider": "custom_openai",
+                    "litellm_provider": "openai",
                     "mode": "chat",
                     "supports_function_calling": True,
                     "supports_parallel_function_calling": True,
@@ -543,7 +560,8 @@ def main() -> int:
                         {
                             args.albedo_model: entry,
                             f"openai/{args.albedo_model}": entry,
-                            f"custom_openai/{args.albedo_model}": entry,
+                            "albedo-chat-model": entry,
+                            "openai/albedo-chat-model": entry,
                         },
                         indent=2,
                     ),
@@ -587,7 +605,17 @@ def main() -> int:
         try:
             if use_albedo:
                 albedo_url, albedo_token = load_albedo_daemon()
-                bridge_srv = start_albedo_bridge(args.host, port, albedo_url, albedo_token)
+                bridge_srv = start_albedo_bridge(
+                    args.host,
+                    port,
+                    albedo_url,
+                    albedo_token,
+                    rewrite_model=(
+                        args.albedo_model
+                        if (spec["agent"] == "mini-swe-agent" and "codex" in args.albedo_model.lower())
+                        else ""
+                    ),
+                )
                 print(f"[harbor-runner] albedo bridge listening on {base_url} -> {albedo_url}", flush=True)
             elif not args.external_url:
                 server_proc = start_inkspren_server(
