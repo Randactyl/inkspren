@@ -1142,6 +1142,7 @@ def render_html(data: dict[str, Any]) -> str:
         '<code>inkspren</code> maps effort onto Inkling 2\'s <code>0..0.99</code> scale '
         '(<code>low=0.2</code>, <code>med=0.7</code>, <code>high=0.9</code> default, <code>xhigh=0.99</code>), so Inkling <code>med</code> (~10K–45K tok on hard math) aligns closer to Luna <code>xhigh</code> than <code>med</code>. '
         'Hover any benchmark name or measured score for harness details, exact <code>passed/n</code> counts, and <strong>95% Wilson CIs</strong> (non-zero on full sets due to single-seed <code>pass@1</code> sampling variance, wider on stratified sub-samples like <code>LongBench v2</code> <code>n=24/503</code>).</li>'
+        'Subsets are chosen as fairly as possible, either stratified, chosing n from each level of difficulty, chosing every nth problem/task, or at random selected once for all models, of the set of problems/tasks I can get ready access to (either public or authenicated open access). All models see the same set of problems for each benchmark. Whether that subset is easier or harder than average can affect results relative to published fully sampled results, in addition to run-to-run variance, but should make local runs directly comparable, accounting for n=1 sample size.</li>'
         '</ul>'
     )
     ref_rows = []
