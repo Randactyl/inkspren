@@ -41,6 +41,14 @@ DEFAULT_BRIDGE_HOST = "172.17.0.1"
 DEFAULT_MODEL_ID = "inkling-2-mini"
 
 SUITES: dict[str, dict[str, Any]] = {
+    "swebench_pro_v2_hard": {
+        "suite_id": "eval_swebench_pro_v2_hard",
+        "label": "SWE-bench Pro v2 (Hard)",
+        "path": str(Path.home() / ".cache" / "inkspren-bench" / "swebench-pro-v2-hard16"),
+        "agent": "mini-swe-agent",
+        "agent_version": "2.4.6",
+        "default_n_tasks": 16,
+    },
     "deepswe_v1_1": {
         "suite_id": "eval_deepswe_v1_1",
         "label": "DeepSWE v1.1",
@@ -269,12 +277,12 @@ def build_harbor_cmd(
     use_albedo = bool(albedo_model)
     model_arg = f"openai/{albedo_model}" if use_albedo else f"anthropic/{DEFAULT_MODEL_ID}"
     api_format = "openai_chat_completions" if use_albedo else "anthropic_messages"
+    src_flag = ["-p", spec["path"]] if "path" in spec else ["--repo", spec["repo"]]
     cmd = [
         "uvx",
         "harbor",
         "run",
-        "--repo",
-        spec["repo"],
+        *src_flag,
         "--agent",
         agent,
         "--model",
@@ -301,7 +309,7 @@ def build_harbor_cmd(
         "--yes",
     ]
     if agent == "mini-swe-agent":
-        cmd.extend(["--ak", "cost_limit=0", "--ak", "max_tokens=1000000"])
+        cmd.extend(["--ak", "cost_limit=0", "--ak", f"max_tokens={'128000' if use_albedo else '1000000'}"])
         if registry_file is not None:
             cmd.extend(["--ak", f"litellm_model_registry_file={registry_file}"])
     elif agent == "pi":
@@ -511,9 +519,28 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory(prefix="inkspren_harbor_") as tmpdir:
         reg_path: Path | None = None
-        if spec["agent"] == "mini-swe-agent" and not use_albedo:
+        if spec["agent"] == "mini-swe-agent":
             reg_path = Path(tmpdir) / "litellm_registry.json"
-            reg_path.write_text(json.dumps(litellm_registry_payload(DEFAULT_MODEL_ID), indent=2), encoding="utf-8")
+            if use_albedo:
+                entry = {
+                    "max_tokens": 128000,
+                    "max_input_tokens": 400000,
+                    "max_output_tokens": 128000,
+                    "input_cost_per_token": 0.0,
+                    "output_cost_per_token": 0.0,
+                    "litellm_provider": "openai",
+                    "mode": "chat",
+                    "supports_function_calling": True,
+                    "supports_parallel_function_calling": True,
+                    "supports_prompt_caching": True,
+                    "supports_reasoning": True,
+                }
+                reg_path.write_text(
+                    json.dumps({args.albedo_model: entry, f"openai/{args.albedo_model}": entry}, indent=2),
+                    encoding="utf-8",
+                )
+            else:
+                reg_path.write_text(json.dumps(litellm_registry_payload(DEFAULT_MODEL_ID), indent=2), encoding="utf-8")
 
         extra_compose: Path | None = None
         if args.network_mode != "compose":
