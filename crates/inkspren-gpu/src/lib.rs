@@ -645,6 +645,34 @@ impl Engine {
         }
         self.device.set_patch_plan(&self.model, plan)?;
         self.device.set_loop_break_strength(loop_break);
+        if let Some(cfg) = self.device.implants.think_compress_coda().cloned() {
+            if cfg.scale != 0.0 {
+                let dir = inkspren_core::assets::load_think_effort_l17(cfg.dir.as_deref())
+                    .map_err(crate::Error::from)?;
+                let (think_id, end_msg_id, text_id) = match tk {
+                    Some(t) => {
+                        let special_id = |tok: &str| -> u32 {
+                            let ids = t.encode(tok, false);
+                            if ids.len() == 1 { ids[0] } else { 0 }
+                        };
+                        (
+                            special_id("<|content_thinking|>"),
+                            special_id("<|end_message|>"),
+                            special_id("<|content_text|>"),
+                        )
+                    }
+                    None => (0, 0, 0),
+                };
+                self.device
+                    .enable_l17_coda(cfg.scale, &dir, think_id, end_msg_id, text_id)?;
+                if !quiet {
+                    eprintln!(
+                        "[inkspren] L17-Coda thinking compression: scale={:.2} (think={think_id} end_msg={end_msg_id} text={text_id})",
+                        cfg.scale
+                    );
+                }
+            }
+        }
         Ok(())
     }
 
@@ -1386,6 +1414,7 @@ impl Session<'_> {
         if input.is_empty() {
             return Err(ScheduleError::EmptyPrompt.into());
         }
+        self.engine.device.observe_prompt_tokens(&input)?;
         let end = self
             .pos
             .checked_add(input.len())
@@ -1981,6 +2010,7 @@ fn load_command_engine(cmd: &str, options: &Opts) -> Result<(Engine, Tokenizer)>
     )?;
     engine.pager_policy.v8_on_spill = options.kv_v8_on_spill;
     let tk = Tokenizer::load(&engine.model.g);
+    engine.device.set_profile(profile);
     engine.attach_patches(cmd, &options.patches, options.no_patch, options.loop_break, options.quiet, Some(&tk))?;
     if options.kv4.is_some() {
         if engine.model.uses_mixed_iq() {
@@ -2153,6 +2183,7 @@ fn ordinary_chat(
         }
         engine.pager_policy.v8_on_spill = options.kv_v8_on_spill;
         let tk = Tokenizer::load(&engine.model.g);
+        engine.device.set_profile(profile);
         engine.attach_patches("chat", &options.patches, options.no_patch, options.loop_break, options.quiet, Some(&tk))?;
         #[cfg(all(feature = "rocm", feature = "iq3"))]
         {

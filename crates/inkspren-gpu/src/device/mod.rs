@@ -556,6 +556,18 @@ struct WideScratch {
     experts: Option<super::native_experts::WideExpertScratch>,
 }
 
+pub(super) struct L17CodaState {
+    /// Device buffer `[dir[0..E], live_scale]` (`E + 1` f32s). `live_scale` is updated
+    /// on-stream whenever thinking state toggles so captured HIP graphs stay valid.
+    pub(super) dir_and_scale: Buffer<f32>,
+    pub(super) scale: f32,
+    pub(super) think_id: u32,
+    pub(super) end_msg_id: u32,
+    pub(super) text_id: u32,
+    pub(super) in_thinking: bool,
+    pub(super) dirty: bool,
+}
+
 pub(super) struct Device {
     // Drop graph handles before the functions, stream, or captured allocations.
     decode_graphs: Option<Box<[Option<DecodeGraph>; N_SLOT]>>,
@@ -565,6 +577,8 @@ pub(super) struct Device {
     pub(super) draft_taps: Option<draft_taps::DraftTaps>,
     wide: Option<WideScratch>,
     pub(super) implants: super::implant::GpuPatchStack,
+    pub(super) profile: inkspren_core::GpuProfile,
+    pub(super) l17_coda: Option<L17CodaState>,
     pub stream: Arc<Stream>,
     ctx: Arc<Context>,
     sysfs: PathBuf,
@@ -851,12 +865,16 @@ impl Device {
                 }
             }
         }
-        if arena.loopcd_reference.is_some() {
+        {
             let module = crate::driver::load_module(
                 &ctx,
                 include_bytes!(concat!(env!("OUT_DIR"), "/loopcd.module")),
             )?;
-            for id in [KernelId::LoopcdReference, KernelId::LoopcdHidden] {
+            for id in [
+                KernelId::LoopcdReference,
+                KernelId::LoopcdHidden,
+                KernelId::SteerL17Coda,
+            ] {
                 functions.bind(id, module.load_function(id.name())?);
             }
         }
@@ -934,6 +952,8 @@ impl Device {
                 #[cfg(all(feature = "rocm", feature = "iq3"))]
                 draft_taps: None,
                 implants,
+                profile: inkspren_core::GpuProfile::Fast,
+                l17_coda: None,
                 pb: stream.clone_htod(&model.pb)?,
                 act: stream.alloc_zeros(act)?,
                 policy_head: None,
@@ -1931,6 +1951,11 @@ impl Device {
     }
 
     pub(super) fn reset_implants(&mut self) -> Result<()> {
+        if let Some(st) = &mut self.l17_coda {
+            st.in_thinking = false;
+            st.dirty = true;
+        }
+        self.sync_l17_coda()?;
         self.implants.reset_session(&self.stream)
     }
 
@@ -1938,11 +1963,99 @@ impl Device {
         self.implants.set_loop_break_strength(strength);
     }
 
+    pub(super) fn set_profile(&mut self, profile: inkspren_core::GpuProfile) {
+        self.profile = profile;
+    }
+
+    pub(super) fn stage_moe_pack(&self, slot: usize) -> (u32, u32) {
+        self.profile.stage_moe_pack(slot)
+    }
+
+    pub(super) fn enable_l17_coda(
+        &mut self,
+        scale: f32,
+        dir: &[f32],
+        think_id: u32,
+        end_msg_id: u32,
+        text_id: u32,
+    ) -> Result<()> {
+        if scale == 0.0 || !scale.is_finite() {
+            self.l17_coda = None;
+            return Ok(());
+        }
+        assert_eq!(dir.len(), E, "L17-Coda direction length must equal E ({E})");
+        let mut host = Vec::with_capacity(E + 1);
+        host.extend_from_slice(dir);
+        host.push(0.0f32);
+        let dir_and_scale = self.stream.clone_htod(&host)?;
+        self.l17_coda = Some(L17CodaState {
+            dir_and_scale,
+            scale,
+            think_id,
+            end_msg_id,
+            text_id,
+            in_thinking: false,
+            dirty: false,
+        });
+        Ok(())
+    }
+
+    pub(super) fn observe_prompt_tokens(&mut self, tokens: &[u32]) -> Result<()> {
+        if let Some(st) = &mut self.l17_coda {
+            let prev = st.in_thinking;
+            for &tk in tokens {
+                if st.think_id != 0 && tk == st.think_id {
+                    st.in_thinking = true;
+                } else if (st.end_msg_id != 0 && tk == st.end_msg_id)
+                    || (st.text_id != 0 && tk == st.text_id)
+                {
+                    st.in_thinking = false;
+                }
+            }
+            if st.in_thinking != prev {
+                st.dirty = true;
+            }
+        }
+        self.sync_l17_coda()
+    }
+
+    pub(super) fn sync_l17_coda(&mut self) -> Result<()> {
+        if let Some(st) = &mut self.l17_coda {
+            if st.dirty {
+                let live = if st.in_thinking { st.scale } else { 0.0f32 };
+                self.stream
+                    .memcpy_htod(&[live], &mut st.dir_and_scale.slice_mut(E..E + 1))?;
+                st.dirty = false;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn l17_coda_dispatch_info(&self) -> Option<(u64, u32, u32)> {
+        let st = self.l17_coda.as_ref()?;
+        let ptr = st.dir_and_scale.device_ptr(&self.stream).0 as u64;
+        Some((ptr, st.end_msg_id, st.text_id))
+    }
+
     pub(super) fn observe_committed_token(&mut self, token: u32) {
+        if let Some(st) = &mut self.l17_coda {
+            let prev = st.in_thinking;
+            if st.think_id != 0 && token == st.think_id {
+                st.in_thinking = true;
+            } else if (st.end_msg_id != 0 && token == st.end_msg_id)
+                || (st.text_id != 0 && token == st.text_id)
+            {
+                st.in_thinking = false;
+            }
+            if st.in_thinking != prev {
+                st.dirty = true;
+            }
+        }
         self.implants.observe_committed_token(token);
     }
 
     pub(super) fn flush_cycle_escape(&mut self) -> Result<bool> {
+        self.sync_l17_coda()?;
         self.implants.flush_cycle_escape(&self.stream)
     }
 

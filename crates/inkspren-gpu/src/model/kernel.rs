@@ -102,6 +102,7 @@ kernels! {
     MixB1Attn => "k_mix_b1_attn",
     LoopcdReference => "k_loopcd_reference",
     LoopcdHidden => "k_loopcd_hidden",
+    SteerL17Coda => "k_steer_l17_coda",
 
     // Hot expert staging (`matvec.module`, Fast Q4 only)
     MoeGuHot => "k_moe_gu_hot",

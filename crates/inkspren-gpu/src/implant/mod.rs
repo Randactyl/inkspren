@@ -165,6 +165,7 @@ pub(crate) struct GpuPatchStack {
     hook_mask: HookMask,
     cache_key: u64,
     loopcd_alpha: Option<f32>,
+    think_compress_coda: Option<inkspren_core::implant::ThinkCompressConfig>,
     bus: SignalBus,
     kernels: Option<SparseKernels>,
     sensors: Vec<GpuSparseSensor>,
@@ -192,6 +193,7 @@ impl GpuPatchStack {
             hook_mask: HookMask::EMPTY,
             cache_key: 0,
             loopcd_alpha: None,
+            think_compress_coda: None,
             bus,
             kernels: None,
             sensors: Vec::new(),
@@ -262,6 +264,10 @@ impl GpuPatchStack {
 
     pub fn loopcd_alpha(&self) -> Option<f32> {
         self.loopcd_alpha
+    }
+
+    pub fn think_compress_coda(&self) -> Option<&inkspren_core::implant::ThinkCompressConfig> {
+        self.think_compress_coda.as_ref()
     }
 
     pub fn has_persona(&self) -> bool {
@@ -419,6 +425,9 @@ impl GpuPatchStack {
                 PatchSpec::LoopCd { alpha } => {
                     self.loopcd_alpha = Some(*alpha);
                 }
+                PatchSpec::ThinkCompressCoda(cfg) => {
+                    self.think_compress_coda = Some(cfg.clone());
+                }
                 PatchSpec::SparseMoeSensor {
                     name, tau, decay, ..
                 } => {
@@ -504,6 +513,7 @@ impl GpuPatchStack {
         }
         self.policy_signal_slot = None;
         self.loopcd_alpha = None;
+        self.think_compress_coda = None;
 
         let needs_kernels = plan.patches().any(|p| {
             matches!(
@@ -521,6 +531,9 @@ impl GpuPatchStack {
             match patch {
                 PatchSpec::LoopCd { alpha } => {
                     self.loopcd_alpha = Some(*alpha);
+                }
+                PatchSpec::ThinkCompressCoda(cfg) => {
+                    self.think_compress_coda = Some(cfg.clone());
                 }
                 PatchSpec::SparseMoeSensor {
                     name,

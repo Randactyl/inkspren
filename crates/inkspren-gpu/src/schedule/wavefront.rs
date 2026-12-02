@@ -516,6 +516,7 @@ impl Step<'_> {
                             slot: LOOP_END,
                         },
                         c.len,
+                        0,
                         &blocks,
                         cur,
                     )?;

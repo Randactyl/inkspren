@@ -180,24 +180,33 @@ INK_LAYOUT bool valid_route(float id) {
     return id >= 0 && id < experts && truncf(id) == id;
 }
 
+INK_LAYOUT bool pruned_route(float id) {
+    return id == -1.0f;
+}
+
 template <uint32_t Stride>
 INK_LAYOUT bool routed_fold(const float *scales, const float *values, const float *routes,
                            float &sum) {
     sum = 0.0f;
     bool valid = true;
+    bool any = false;
     #if defined(__HIPCC__) || defined(__CUDACC__)
     #pragma unroll
     #endif
     for (uint32_t s = 0; s < slots; ++s) {
         const float id = routes[s];
+        if (pruned_route(id) && routes[slots + s] == 0.0f) continue;
         valid &= valid_route(id);
-        for (uint32_t p = 0; p < s; ++p) valid &= id != routes[p];
+        for (uint32_t p = 0; p < s; ++p) {
+            if (!pruned_route(routes[p])) valid &= id != routes[p];
+        }
         if (!valid) continue;
         const float d = values[s * Stride];
         const float weighted = (scales ? d * scales[uint32_t(id)] : d) * routes[slots + s];
-        sum = s == 0 ? weighted : sum + weighted;
+        sum = any ? sum + weighted : weighted;
+        any = true;
     }
-    return valid & isfinite(sum);
+    return valid & any & isfinite(sum);
 }
 
 struct Tile {

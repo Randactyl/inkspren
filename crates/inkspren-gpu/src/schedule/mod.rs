@@ -735,7 +735,7 @@ impl<'a> Step<'a> {
             inkspren_core::traversal::execute(|visit, cur, blocks, msg, pinned| -> Result<usize> {
                 #[cfg(all(feature = "rocm", feature = "iq3"))]
                 self.draft_enter(visit, cur)?;
-                self.loopcd_before(visit, 1, blocks, cur)?;
+                self.loopcd_before(visit, 1, pos, blocks, cur)?;
                 let (out, moe) =
                     self.layer_inputs(pos, visit, cur, blocks, msg, &mut va, pinned)?;
                 self.experts(visit.slot, &moe)?;
@@ -935,7 +935,7 @@ impl<'a> Step<'a> {
         inkspren_core::traversal::execute(|visit, cur, blocks, msg, pinned| -> Result<usize> {
                 #[cfg(all(feature = "rocm", feature = "iq3"))]
                 self.draft_enter(visit, cur)?;
-                self.loopcd_before(visit, positions.len(), blocks, cur)?;
+                self.loopcd_before(visit, positions.len(), positions.start, blocks, cur)?;
                 if group_ffn_prep {
                     let out = self.grouped_ffn_visit(
                         positions.clone(),
@@ -2676,6 +2676,7 @@ impl<'a> Step<'a> {
             bias_off: moe.bias_off,
             sel_off: moe.sel_off,
             wscale: moe.wscale,
+            pad: [moe.pad[0], moe.pad[1], 0],
             ..Default::default()
         };
         // Separate dispatch: all workgroups' logits must be visible before selection.
@@ -2741,6 +2742,11 @@ impl<'a> Step<'a> {
             live.keep(vector);
         }
         let out = va.alloc(live);
+        let (pad0, pad1) = if self.generation {
+            self.device.stage_moe_pack(slot)
+        } else {
+            (0, 0)
+        };
         let mut ma = MoeArgs {
             logits_off: ar.rlog,
             bias_off: l.exp_bias,
@@ -2757,6 +2763,7 @@ impl<'a> Step<'a> {
             res_off: Arena::vec(mid) as i32,
             cs_off: cs_slot + ((2 * NKV * HD + E) * 3) as u32,
             convw_off: l.ffn_post_conv,
+            pad: [pad0, pad1, 0],
             ..Default::default()
         };
         if let Some(experts) = l.experts.q4() {

@@ -70,7 +70,7 @@ impl<'a> Step<'a> {
         let (cur, mut blocks) =
             inkspren_core::traversal::execute(|visit, cur, blocks, msg, pinned| -> Result<usize> {
                 self.ms_visit = Some(visit);
-                self.loopcd_before(visit, count, blocks, cur)?;
+                self.loopcd_before(visit, count, 0, blocks, cur)?;
                 self.bind_attention(visit.layer)?;
                 let xin = self.attention_prep(cur, blocks, msg, count)?;
                 self.attention_projections(count, count, visit, xin)?;

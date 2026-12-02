@@ -239,6 +239,7 @@ pub(crate) enum Profile {
     #[default]
     Fast,
     Reference,
+    Ws3p,
 }
 
 impl From<Profile> for inkspren_core::GpuProfile {
@@ -246,6 +247,7 @@ impl From<Profile> for inkspren_core::GpuProfile {
         match value {
             Profile::Fast => Self::Fast,
             Profile::Reference => Self::Reference,
+            Profile::Ws3p => Self::Ws3p,
         }
     }
 }
@@ -439,15 +441,6 @@ pub(crate) struct Settings {
     /// Enable or disable the fast preset (WS3P + DSpark + L17-Coda; Metal today; ROCm/CUDA pending).
     #[facet(default)]
     pub(crate) fast: Option<bool>,
-    /// Turbo mode selector (e.g. ws3p, ws2p, specmoe; Metal today; ROCm/CUDA pending).
-    #[facet(default)]
-    pub(crate) turbo: Option<String>,
-    /// Thinking-only L17-Coda effort-compression scale (Metal today; ROCm/CUDA pending).
-    #[facet(default)]
-    pub(crate) think_compress: Option<f32>,
-    /// Override path for the L17-Coda thinking-effort direction vector (.f32).
-    #[facet(default)]
-    pub(crate) think_compress_dir: Option<PathBuf>,
     /// Repack MoE down-projection weights to Q4_0 on GPU (Metal today; ROCm/CUDA pending).
     #[facet(default)]
     pub(crate) dn_q4: bool,
@@ -639,7 +632,7 @@ pub(crate) const SETTING_FIELDS: &[&str] = &[
     "active_kv_mib", "active_device_kv_mib", "admitted_requests", "output_buffer_kib",
     "serve_progress_secs", "serve_log_tokens", "serve_trace", "strict_tool_json", "loop_break", "patches",
     "tool_prefix_files", "cartridge_dirs", "cartridge_min_tokens", "cartridge_warm_tail",
-    "fast", "turbo", "think_compress", "think_compress_dir", "dn_q4", "dn_q4_wht", "ws_patch", "n_pass",
+    "fast", "dn_q4", "dn_q4_wht", "ws_patch", "n_pass",
 ];
 
 /// The fallback that applies when a backend ignores a setting.
@@ -863,8 +856,7 @@ pub(crate) fn unsupported(setting: &str, backend: Backend, value: &str) -> Optio
         (Backend::Metal, "local_slots" | "reuse_prefix_tokens") => Some(UsageError::GpuChatMode { flag: UsageError::flag(setting) }),
         (
             Backend::Rocm | Backend::Cuda,
-            "fast" | "turbo" | "think_compress" | "think_compress_dir" | "dn_q4" | "dn_q4_wht"
-            | "ws_patch" | "n_pass",
+            "fast" | "dn_q4" | "dn_q4_wht" | "ws_patch" | "n_pass",
         ) => Some(UsageError::NotYetImplementedOnBackend {
             feature: format!("--{}", UsageError::flag(setting)).into(),
             backend: backend.name(),

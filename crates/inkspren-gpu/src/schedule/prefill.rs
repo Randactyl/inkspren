@@ -2,7 +2,7 @@ pub use inkspren_core::GpuProfile as Profile;
 
 pub(crate) fn resolve_profile(profile: Profile, reference_wide: bool) -> PrefillPolicy {
     match profile {
-        Profile::Fast => PrefillPolicy::Fast,
+        Profile::Fast | Profile::Ws3p => PrefillPolicy::Fast,
         Profile::Reference if reference_wide => PrefillPolicy::ReferenceWide,
         Profile::Reference => PrefillPolicy::Reference,
     }

@@ -784,6 +784,10 @@ __device__ __forceinline__ void moe_gu(const MoeArgs &a, const uchar *W, float *
                                        uint k, const HotWeights *hot = nullptr) {
     const uint sg = threadIdx.x >> 5, lane = threadIdx.x & 31;
     const int e = (int) A[a.sel_off + k];
+    if (e < 0) {
+        if (lane == 0) A[a.act_off + k * FF + (blockIdx.x * GU_NSG + sg)] = 0.0f;
+        return;
+    }
     const uint i = blockIdx.x * GU_NSG + sg;
     const ulong base = (ulong(a.gu_hi) << 32 | a.gu_lo) + (ulong) e * a.gu_expert_bytes;
     const uchar *expert = W + base;
@@ -825,6 +829,7 @@ __device__ __forceinline__ void moe_down(const MoeArgs &a, const uchar *W, const
         float4 xv[8];
         for (int i = 0; i < 8; i++) xv[i] = x4[i];
         const int e = (int) A[a.sel_off + k];
+        if (e < 0) continue;
         const uchar *expert = W + base + (ulong) e * a.dn_expert_bytes;
         if constexpr (Direct) expert = hot->expert(expert, e, a.dn_expert_bytes, hot->dn_lo, hot->dn_hi);
         down_rows<DN_NR>(expert, row0, a.dn_row_bytes, a.dn_type, b, xv, A[a.sel_off + TOPK + k], acc);

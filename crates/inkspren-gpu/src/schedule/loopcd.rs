@@ -13,16 +13,55 @@ const _: () = assert!(std::mem::size_of::<HiddenArgs>() == 20);
 // repr(C) contains only 32-bit scalars and has no padding.
 unsafe impl Argument for HiddenArgs {}
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct SteerL17Args {
+    cur_off: u32,
+    stride: u32,
+    rows: u32,
+    tok_base: u32,
+    end_msg_id: u32,
+    text_id: u32,
+    dir_lo: u32,
+    dir_hi: u32,
+}
+const _: () = assert!(std::mem::size_of::<SteerL17Args>() == 32);
+// repr(C) contains only 32-bit scalars and has no padding.
+unsafe impl Argument for SteerL17Args {}
+
 impl Step<'_> {
     pub(super) fn loopcd_before(
         &mut self,
         visit: Visit,
         rows: usize,
+        tok_base: usize,
         blocks: &[usize],
         cur: usize,
     ) -> Result<()> {
         if visit.layer == LOOP_END {
             self.loopcd_apply(KernelId::LoopcdHidden, rows, blocks, cur)?;
+            if self.generation {
+                if let Some((dir_ptr, end_msg_id, text_id)) = self.device.l17_coda_dispatch_info() {
+                    let args = SteerL17Args {
+                        cur_off: Arena::vec(cur),
+                        stride: self.ar.stride,
+                        rows: rows as u32,
+                        tok_base: tok_base as u32,
+                        end_msg_id,
+                        text_id,
+                        dir_lo: dir_ptr as u32,
+                        dir_hi: (dir_ptr >> 32) as u32,
+                    };
+                    self.go_in(
+                        KernelId::SteerL17Coda,
+                        &args,
+                        (E.div_ceil(256), rows, 1),
+                        256,
+                        self.ar.rows(0..rows),
+                        0,
+                    )?;
+                }
+            }
         }
         Ok(())
     }
