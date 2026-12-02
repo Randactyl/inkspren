@@ -71,6 +71,7 @@ def run_one_polytoken_task(
     polytoken_bin: Path,
     auth_dir: Path | None,
     inkspren_url: str,
+    albedo_bridge_url: str = "",
     run_dir: Path,
     max_turns: int,
     timeout_s: int,
@@ -87,7 +88,13 @@ def run_one_polytoken_task(
     cfg_dir = tlog_dir / "pt_cfg"
     cfg_dir.mkdir(exist_ok=True)
     (cfg_dir / "config.yaml").write_text(
-        pt_mod.render_polytoken_config(effort=effort, max_turns=max_turns, inkspren_url=inkspren_url),
+        pt_mod.render_polytoken_config(
+            effort=effort,
+            max_turns=max_turns,
+            inkspren_url=inkspren_url,
+            albedo_bridge_url=albedo_bridge_url,
+            model_id=model_id,
+        ),
         encoding="utf-8",
     )
     prompt_file = tlog_dir / "prompt.txt"
@@ -125,7 +132,13 @@ def run_one_polytoken_task(
         docker_cmd.extend([task_img, "sleep", "infinity"])
         subprocess.run(docker_cmd, check=True, capture_output=True, text=True)
 
-        pt_model = "inkspren/inkling-2-mini" if inkspren_url else (f"{model_id}({effort})" if effort else model_id)
+        if inkspren_url:
+            pt_model = "inkspren/inkling-2-mini"
+        elif albedo_bridge_url:
+            short_name = model_id.split("/", 1)[-1]
+            pt_model = f"albedo/{short_name}({effort})" if effort else f"albedo/{short_name}"
+        else:
+            pt_model = f"{model_id}({effort})" if effort else model_id
         agent_cmd = (
             "cd /app 2>/dev/null || cd /testbed 2>/dev/null || true; "
             "HOME=/root XDG_CONFIG_HOME=/root/.config XDG_DATA_HOME=/root/.local/share "
@@ -372,11 +385,14 @@ def main() -> int:
 
     tasks = ensure_seed0_16()
     polytoken_bin = Path("/home/orual/.local/bin/polytoken")
-    auth_dir = None if args.local_inkspren else (Path.home() / ".local" / "share" / "polytoken" / "auth")
+    use_codex_native = (not args.local_inkspren) and args.albedo_model.startswith("codex/")
+    auth_dir = (Path.home() / ".local" / "share" / "polytoken" / "auth") if use_codex_native else None
     workers = 1 if args.local_inkspren else max(1, args.n_concurrent)
 
     ink_proc: subprocess.Popen[bytes] | None = None
     inkspren_url = ""
+    bridge = None
+    albedo_bridge_url = ""
     if args.local_inkspren:
         port = harbor_mod.pick_free_port("172.17.0.1")
         inkspren_url = f"http://172.17.0.1:{port}"
@@ -389,6 +405,12 @@ def main() -> int:
             log_tokens=False,
         )
         harbor_mod.wait_for_server(inkspren_url)
+    elif not use_codex_native:
+        albedo_url, albedo_tok = harbor_mod.load_albedo_daemon()
+        port = harbor_mod.pick_free_port("172.17.0.1")
+        bridge = harbor_mod.start_albedo_bridge("172.17.0.1", port, albedo_url, albedo_tok)
+        albedo_bridge_url = f"http://172.17.0.1:{port}/v1"
+        print(f"[maxxbench-pt] albedo bridge listening on {albedo_bridge_url} -> {albedo_url}", flush=True)
 
     ts = time.strftime("%Y%m%d_%H%M%S")
     slug = "kv8_default" if args.local_inkspren else re.sub(r"[^a-zA-Z0-9._-]+", "_", args.albedo_model)
@@ -408,6 +430,7 @@ def main() -> int:
                     polytoken_bin=polytoken_bin,
                     auth_dir=auth_dir,
                     inkspren_url=inkspren_url,
+                    albedo_bridge_url=albedo_bridge_url,
                     run_dir=run_dir,
                     max_turns=args.max_turns,
                     timeout_s=args.timeout,
@@ -420,6 +443,9 @@ def main() -> int:
                 with out_jsonl.open("a", encoding="utf-8") as fh:
                     fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
     finally:
+        if bridge is not None:
+            bridge.shutdown()
+            bridge.server_close()
         if ink_proc is not None:
             ink_proc.terminate()
             try:

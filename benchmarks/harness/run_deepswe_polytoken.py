@@ -66,7 +66,57 @@ def render_polytoken_config(
     effort: str,
     max_turns: int,
     inkspren_url: str = "",
+    albedo_bridge_url: str = "",
+    model_id: str = "codex/gpt-6-luna",
 ) -> str:
+    if albedo_bridge_url:
+        short_name = model_id.split("/", 1)[-1]
+        pt_id = f"albedo/{short_name}"
+        model_sel = f"{pt_id}({effort})" if effort else pt_id
+        cfg = {
+            "version": 4,
+            "providers": {
+                "albedo": {
+                    "kind": {"type": "custom_open_ai_compatible"},
+                    "enabled": True,
+                    "url": albedo_bridge_url,
+                    "protocol": "openai_chat_completions",
+                    "auth": {"type": "static_key", "key": "albedo-bridge"},
+                }
+            },
+            "models": {
+                pt_id: {
+                    "enabled": True,
+                    "provider": "albedo",
+                    "provider_name": model_id,
+                    "class": "full",
+                    "context_window": 262144,
+                    "compaction_threshold": 0.8,
+                    "compaction_strategy": "local",
+                    "max_tokens": 131072,
+                    "max_output_tokens_per_turn": 131072,
+                    "tool_loading": "eager",
+                }
+            },
+            "modelgroups": {
+                "polytoken:default_model_full": model_sel,
+            },
+            "daemon": {
+                "spice_level": 2,
+                "max_tool_turns": max_turns,
+                "send_session_header": True,
+                "provider_stream_idle_timeout_secs": 300,
+                "disabled_tools": ["subagent", "message_subagent", "web_search", "web_fetch"],
+            },
+            "exec": {
+                "max_turn_wall_secs": 2400,
+                "provider_stream_idle_timeout_secs": 300,
+            },
+            "plugins": {},
+            "mcp_servers": {},
+        }
+        return json.dumps(cfg, indent=2)
+
     if inkspren_url:
         cfg = {
             "version": 4,
