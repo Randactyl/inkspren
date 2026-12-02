@@ -652,8 +652,10 @@ impl Engine {
                 let (think_id, end_msg_id, text_id) = match tk {
                     Some(t) => {
                         let special_id = |tok: &str| -> u32 {
-                            let ids = t.encode(tok, false);
-                            if ids.len() == 1 { ids[0] } else { 0 }
+                            match t.encode(tok, true).as_slice() {
+                                &[id] if t.is_special(id) => id,
+                                _ => 0,
+                            }
                         };
                         (
                             special_id("<|content_thinking|>"),
@@ -2108,10 +2110,10 @@ fn validate_kv4_options(cmd: &str, options: &Opts, profile: Profile) -> Result<(
         }
         .into());
     }
-    if profile != Profile::Fast {
+    if !matches!(profile, Profile::Fast | Profile::Ws3p) {
         return Err(ScheduleError::UnsupportedOption {
             option: "--kv4",
-            requirement: "requires --profile fast",
+            requirement: "requires --profile fast or --profile ws3p",
         }
         .into());
     }
@@ -2122,7 +2124,7 @@ fn default_auto_sparse_kv8(cmd: &str, options: &Opts, profile: Profile) -> bool 
     #[cfg(all(feature = "rocm", feature = "iq3"))]
     {
         matches!(cmd, "run" | "chat" | "serve")
-            && profile == Profile::Fast
+            && matches!(profile, Profile::Fast | Profile::Ws3p)
             && options.guidance == Guidance::Hidden
             && !options.kv_exact
             && !options.kv8

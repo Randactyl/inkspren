@@ -24,8 +24,12 @@ struct SteerL17Args {
     text_id: u32,
     dir_lo: u32,
     dir_hi: u32,
+    meta_lo: u32,
+    meta_hi: u32,
+    prop_lo: u32,
+    prop_hi: u32,
 }
-const _: () = assert!(std::mem::size_of::<SteerL17Args>() == 32);
+const _: () = assert!(std::mem::size_of::<SteerL17Args>() == 48);
 // repr(C) contains only 32-bit scalars and has no padding.
 unsafe impl Argument for SteerL17Args {}
 
@@ -40,8 +44,10 @@ impl Step<'_> {
     ) -> Result<()> {
         if visit.layer == LOOP_END {
             self.loopcd_apply(KernelId::LoopcdHidden, rows, blocks, cur)?;
-            if self.generation {
+            if self.is_decode_or_verify() {
                 if let Some((dir_ptr, end_msg_id, text_id)) = self.device.l17_coda_dispatch_info() {
+                    let [meta_lo, meta_hi] = self.whole_meta.unwrap_or([0, 0]);
+                    let [prop_lo, prop_hi] = self.verify_proposals_words();
                     let args = SteerL17Args {
                         cur_off: Arena::vec(cur),
                         stride: self.ar.stride,
@@ -51,6 +57,10 @@ impl Step<'_> {
                         text_id,
                         dir_lo: dir_ptr as u32,
                         dir_hi: (dir_ptr >> 32) as u32,
+                        meta_lo,
+                        meta_hi,
+                        prop_lo,
+                        prop_hi,
                     };
                     self.go_in(
                         KernelId::SteerL17Coda,

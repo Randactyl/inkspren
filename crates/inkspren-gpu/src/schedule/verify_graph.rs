@@ -70,7 +70,7 @@ fn pointer_words(ptr: u64) -> [u32; 2] {
 #[derive(Clone, Copy)]
 pub(super) struct LiveInputs {
     metadata: u64,
-    proposals: u64,
+    pub(super) proposals: u64,
     table: u64,
     head: VerifyHead,
     pub(super) patch_transaction: bool,
@@ -364,6 +364,7 @@ impl Step<'_> {
     }
 
     fn verify_eager(&mut self, pos: usize, ids: &[u32], key: VerifyKey) -> Result<()> {
+        self.verifying = true;
         self.verifier_prefix = key.journal;
         self.verify_patch_eager = key.patch_transaction;
         self.device.stream.memcpy_htod(
@@ -408,6 +409,7 @@ impl Step<'_> {
             });
             !verify.graphs[slot].as_ref().is_some_and(|(old, _)| *old == key)
         };
+        self.verifying = true;
         self.verifier_prefix = key.journal;
         if rebuild {
             let started = Instant::now();
@@ -487,6 +489,7 @@ impl Step<'_> {
                 .as_ref()
                 .is_some_and(|(old, _)| *old == key)
         };
+        self.verifying = true;
         self.verifier_prefix = key.journal;
         if rebuild {
             let started = Instant::now();

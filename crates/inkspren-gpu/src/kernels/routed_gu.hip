@@ -1132,11 +1132,19 @@ __device__ __forceinline__ void routed_reduce_post_prefix_static(
         const uint32_t ls = lane % slots;
         const float *rptr = arena + int64_t(rows.routes) + int64_t(lt) * rows.stride;
         const float id = rptr[ls];
-        my_ok = valid_route(id);
-        for (uint32_t p = 0; p < ls; ++p) my_ok &= (id != rptr[p]);
-        if (my_ok) {
-            if (scales) my_sc = scales[uint32_t(id)];
-            my_w = rptr[slots + ls];
+        if (pruned_route(id) && rptr[slots + ls] == 0.0f) {
+            my_ok = true;
+            my_sc = 0.0f;
+            my_w = 0.0f;
+        } else {
+            my_ok = valid_route(id);
+            for (uint32_t p = 0; p < ls; ++p) {
+                if (!pruned_route(rptr[p])) my_ok &= (id != rptr[p]);
+            }
+            if (my_ok) {
+                if (scales) my_sc = scales[uint32_t(id)];
+                my_w = rptr[slots + ls];
+            }
         }
     }
     const uint32_t bad_mask = ink_ballot32(!my_ok);
@@ -1148,6 +1156,7 @@ __device__ __forceinline__ void routed_reduce_post_prefix_static(
     for (uint32_t t = 0; t < Tokens; ++t) {
         const bool tok_ok = ((bad_mask >> (t * slots)) & 0xFFu) == 0u;
         float sum = 0.0f;
+        bool any = false;
         if (tok_ok) {
             const float *dp = down + t * slots * width + col;
             #pragma unroll
@@ -1155,12 +1164,14 @@ __device__ __forceinline__ void routed_reduce_post_prefix_static(
                 const int src_lane = int(t * slots + s);
                 const float sc = ink_shfl32(my_sc, src_lane);
                 const float wt = ink_shfl32(my_w, src_lane);
+                if (wt == 0.0f) continue;
                 const float d = dp[s * width];
                 const float weighted = (scales ? d * sc : d) * wt;
-                sum = s == 0 ? weighted : sum + weighted;
+                sum = any ? sum + weighted : weighted;
+                any = true;
             }
         }
-        const bool ok = tok_ok && isfinite(sum);
+        const bool ok = tok_ok && any && isfinite(sum);
         any_bad |= !ok;
         ys[t] = ok ? sum : invalid_number();
     }

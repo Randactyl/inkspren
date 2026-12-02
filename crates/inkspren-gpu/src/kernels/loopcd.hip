@@ -1,4 +1,5 @@
 #include "decode_common.h"
+#include "whole_decode.h"
 
 struct HiddenArgs { uint offsets[2], reference, stride; float alpha; };
 static_assert(sizeof(HiddenArgs) == 20);
@@ -27,8 +28,9 @@ INK_KERNEL(k_loopcd_hidden) {
 struct SteerL17Args {
     uint cur_off, stride, rows, tok_base;
     uint end_msg_id, text_id, dir_lo, dir_hi;
+    uint meta_lo, meta_hi, prop_lo, prop_hi;
 };
-static_assert(sizeof(SteerL17Args) == 32);
+static_assert(sizeof(SteerL17Args) == 48);
 
 // Thinking-only L17->Coda residual steering (dir[0..E] = direction, dir[E] = live scale).
 // Arena rows are stored in reverse chronological order: row_idx 0 is chronological token (rows - 1).
@@ -42,10 +44,22 @@ INK_KERNEL(k_steer_l17_coda) {
     const uint row_idx = blockIdx.y;
     const uint ti = (args.rows - 1u) - row_idx;
     if (args.end_msg_id != 0u || args.text_id != 0u) {
-        for (uint j = 0u; j <= ti; ++j) {
-            const uint tk = (uint) toks[args.tok_base + j];
-            if ((args.end_msg_id != 0u && tk == args.end_msg_id) ||
-                (args.text_id != 0u && tk == args.text_id)) return;
+        if (args.prop_lo != 0u || args.prop_hi != 0u) {
+            const int *props = reinterpret_cast<const int *>(ulong(args.prop_hi) << 32 | args.prop_lo);
+            for (uint j = 0u; j <= ti; ++j) {
+                const uint tk = (uint) props[j];
+                if ((args.end_msg_id != 0u && tk == args.end_msg_id) ||
+                    (args.text_id != 0u && tk == args.text_id)) return;
+            }
+        } else {
+            const uint base = (args.meta_lo != 0u || args.meta_hi != 0u)
+                ? whole_meta(args.meta_lo, args.meta_hi).pos
+                : args.tok_base;
+            for (uint j = 0u; j <= ti; ++j) {
+                const uint tk = (uint) toks[base + j];
+                if ((args.end_msg_id != 0u && tk == args.end_msg_id) ||
+                    (args.text_id != 0u && tk == args.text_id)) return;
+            }
         }
     }
     A[row_idx * args.stride + args.cur_off + i] += sc * dir[i];

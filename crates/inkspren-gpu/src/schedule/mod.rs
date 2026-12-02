@@ -97,6 +97,8 @@ pub(super) struct Step<'a> {
     paged_capture: Option<verify_graph::PagedCapture>,
     #[cfg(all(feature = "rocm", feature = "iq3"))]
     verify_patch_eager: bool,
+    #[cfg(all(feature = "rocm", feature = "iq3"))]
+    verifying: bool,
     prefill: PrefillPolicy,
     ms_strict_width: Option<usize>,
     #[cfg(any(feature = "rocm", feature = "cuda"))]
@@ -116,6 +118,30 @@ impl<'a> Step<'a> {
         #[cfg(not(all(feature = "rocm", feature = "iq3")))]
         {
             false
+        }
+    }
+
+    pub(super) fn is_decode_or_verify(&self) -> bool {
+        #[cfg(all(feature = "rocm", feature = "iq3"))]
+        {
+            self.generation || self.verifying
+        }
+        #[cfg(not(all(feature = "rocm", feature = "iq3")))]
+        {
+            self.generation
+        }
+    }
+
+    pub(super) fn verify_proposals_words(&self) -> [u32; 2] {
+        #[cfg(all(feature = "rocm", feature = "iq3"))]
+        {
+            self.verify_live.map_or([0, 0], |live| {
+                [live.proposals as u32, (live.proposals >> 32) as u32]
+            })
+        }
+        #[cfg(not(all(feature = "rocm", feature = "iq3")))]
+        {
+            [0, 0]
         }
     }
 
@@ -152,6 +178,8 @@ impl<'a> Step<'a> {
             paged_capture: None,
             #[cfg(all(feature = "rocm", feature = "iq3"))]
             verify_patch_eager: false,
+            #[cfg(all(feature = "rocm", feature = "iq3"))]
+            verifying: false,
             prefill,
             ms_strict_width: None,
             #[cfg(any(feature = "rocm", feature = "cuda"))]
@@ -2742,7 +2770,7 @@ impl<'a> Step<'a> {
             live.keep(vector);
         }
         let out = va.alloc(live);
-        let (pad0, pad1) = if self.generation {
+        let (pad0, pad1) = if self.is_decode_or_verify() {
             self.device.stage_moe_pack(slot)
         } else {
             (0, 0)
