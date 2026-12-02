@@ -600,17 +600,17 @@ def main() -> None:
 
     fig_inky_agent = svg_scatter_scaling(
         series=[
+            {"label": f"Inky per-turn retire (n={len(retires)})", "color": "#64748b", "points": retire_pts, "bins": ret_bins},
             {"label": f"Inky live · KV8 (n={len(kv8_ticks)})", "color": "#1d4ed8", "points": kv8_ticks, "bins": kv8_bins},
             {"label": f"Inky live · KV4 sparse (n={len(kv4_ticks)})", "color": "#2f7a6d", "points": kv4_ticks, "bins": kv4_bins},
-            {"label": f"GPT-6 Luna turns ≥500 tok (n={len(luna_agent_pts)})", "color": "#9a6700", "points": luna_agent_pts, "bins": luna_agent_bins},
         ],
         x_max=370_000,
         y_max=220.0,
         x_ticks=[0, 50_000, 100_000, 150_000, 200_000, 250_000, 300_000, 350_000],
         y_ticks=[0, 40, 80, 120, 160, 200],
         x_label="Context Length / Position (tokens)",
-        y_label="Per-Turn Decode Throughput (tok/s)",
-        title_aria="Live agent decode throughput vs context length across Inky and GPT-6 Luna",
+        y_label="Decode Throughput (tok/s)",
+        title_aria="Inky live agent decode throughput vs context length",
     )
 
     # Chart 2: Cross-Model Reasoning-Chain Throughput vs Output Length (AIME/Apex/HLE only,
@@ -805,9 +805,9 @@ code {{ font-family: var(--font-mono); font-size: 0.82em; background: var(--bg-t
   </div>
 
   <section>
-    <h2>1. Live Agent Decode Throughput vs. Context Length (Inky vs. GPT-6 Luna)</h2>
+    <h2>1. Inky Live Agent Decode Throughput vs. Context Length</h2>
     <p class="note">
-      Real measured agent decode speed: <strong>Inky</strong> resident <code>KV8</code> (blue) and auto-migrated sparse <code>KV4</code> (teal), alongside <strong>GPT-6 Luna</strong> decode-dominated turns (≥500 output tokens, ochre, ~48–52 tok/s). DeepSeek V4.1 Flash Flex is omitted from this chart because Neuralwatt Flex queue waits dominate short tool-call turns without TTFT logging (its long reasoning chains appear in Chart 2).
+      Real measured <code>inkspren</code> decode speed across live agent runs: per-turn <code>retire</code> decode rate (grey), resident <code>KV8</code> 5-second heartbeats (blue), and auto-migrated sparse <code>KV4</code> + ColdCache heartbeats (teal). Solid lines show binned medians.
     </p>
     {fig_inky_agent}
     <div class="tbl-scroll">
