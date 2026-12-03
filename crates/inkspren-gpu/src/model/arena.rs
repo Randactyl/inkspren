@@ -35,6 +35,9 @@ pub struct Arena {
     /// Row-0 attention partials for wide decode splits (offset, splits).
     #[cfg(feature = "cuda")]
     pub decode_part: Option<(u32, u32)>,
+    /// routed_q4 activation groups of one decode expert operand.
+    #[cfg(feature = "cuda")]
+    pub q8: Option<u32>,
     #[cfg(feature = "cuda")]
     tail_end: u32,
 }
@@ -116,6 +119,8 @@ impl Arena {
             #[cfg(feature = "cuda")]
             decode_part: None,
             #[cfg(feature = "cuda")]
+            q8: None,
+            #[cfg(feature = "cuda")]
             tail_end: 0,
         }
     }
@@ -132,6 +137,13 @@ impl Arena {
     #[cfg(feature = "cuda")]
     pub(crate) fn with_decode_partials(mut self, splits: usize) -> Arena {
         self.decode_part = Some((self.reserve_tail(NH * splits * (HD + 2)), splits as u32));
+        self
+    }
+
+    /// Sized for the larger operand, the SiTU activation (10 words per group).
+    #[cfg(feature = "cuda")]
+    pub(crate) fn with_decode_q8(mut self) -> Arena {
+        self.q8 = Some(self.reserve_tail(TOPK * FF / 32 * 10));
         self
     }
 

@@ -126,13 +126,8 @@ extern "C" __global__ __launch_bounds__(128) void k_q4_route_quantize(float *are
     if (work.total()[1] == 0) return;
     const uint g = blockIdx.x * 16 + threadIdx.x / 8, part = threadIdx.x % 8;
     if (g >= groups_per_row) return;
-    auto &out = work.quant()[blockIdx.y * groups_per_row + g];
-    const uint packed = quantize_q8_part(batch.arena(arena, blockIdx.y) + batch.moe.x_off + 32 * g, out.values, part);
-    int32_t sum = 0;
-    #pragma unroll
-    for (uint i = 0; i < 4; ++i) sum += int8_t(uint8_t(packed >> (8 * i)));
-    for (uint offset = 4; offset != 0; offset /= 2) sum += ink_subwarp_xor<8>(sum, int(offset));
-    if (part == 0) out.sum = sum;
+    quantize_group(batch.arena(arena, blockIdx.y) + batch.moe.x_off + 32 * g,
+                   work.quant()[blockIdx.y * groups_per_row + g], part);
 }
 
 extern "C" __global__ __launch_bounds__(128) void k_q4_route_matrix(const uchar *weights, float *arena,

@@ -289,6 +289,24 @@ pub(crate) struct MoeBatchArgs {
     pub(crate) sum_off: u32,
 }
 
+#[cfg(feature = "cuda")]
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub(crate) struct MoeQ8Args {
+    pub(crate) moe: MoeArgs,
+    // f32 offset of the operand's routed_q4 activation groups.
+    pub(crate) q8_off: u32,
+}
+
+#[cfg(feature = "cuda")]
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Q8GroupArgs {
+    pub(crate) in_off: u32,
+    pub(crate) out_off: u32,
+    pub(crate) groups: u32,
+}
+
 // Matches the by-value 128-byte MoeBatchArgs in decode_common.h.
 unsafe impl crate::driver::DeviceRepr for MoeBatchArgs {}
 unsafe impl crate::driver::DeviceRepr for HotArgs<MoeBatchArgs> {}
@@ -356,6 +374,9 @@ arguments!(EmbedBatchArgs:24, AttnPostArgs:24, AttnPostParArgs:28, CombineChunkA
 
 #[cfg(all(feature = "serve", all(feature = "rocm", feature = "iq3")))]
 arguments!(SharedAttentionArgs:152);
+
+#[cfg(feature = "cuda")]
+arguments!(MoeQ8Args:116, Q8GroupArgs:12);
 
 impl ArgPack {
     #[cfg(all(feature = "rocm", feature = "iq3"))]

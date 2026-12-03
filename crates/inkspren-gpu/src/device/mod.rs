@@ -85,6 +85,10 @@ const MODULES: &[(&[u8], &[KernelId])] = &[
             KernelId::MoePostPar,
             KernelId::MoePostCs,
             KernelId::MoeGu,
+            #[cfg(feature = "cuda")]
+            KernelId::QuantizeQ8Groups,
+            #[cfg(feature = "cuda")]
+            KernelId::MoeGuQ8,
             KernelId::MoeDown,
             KernelId::MoeGuBatch,
             KernelId::Q4RouteSparse,
@@ -593,6 +597,8 @@ pub(super) struct Device {
     pub(super) policy_head: Option<Box<super::policy_head::Head>>,
     #[cfg(feature = "q4")]
     q4_integer: Option<Q4Integer>,
+    #[cfg(all(feature = "cuda", feature = "q4"))]
+    q8_experts: bool,
     pub(super) swa: DenseKv,
     pub(super) full: DenseKv,
     cs: Buffer<f32>,
@@ -886,6 +892,12 @@ impl Device {
         )
         .then(|| Q4Integer::new(&ctx, functions.require(KernelId::Q4RouteSparse), prefill_width))
         .transpose()?;
+        #[cfg(all(feature = "cuda", feature = "q4"))]
+        let q8_experts = q4_integer_enabled(
+            model.uses_packed_iq(),
+            prefill,
+            std::env::var_os("INK_Q4_INTEGER_GU").as_deref(),
+        );
         let act = arena.allocation_words();
         let row_bytes = model.tok_embd.row_bytes as usize;
         let tile_bytes = prefill_width * row_bytes;
@@ -960,6 +972,8 @@ impl Device {
                 wide: None,
                 #[cfg(feature = "q4")]
                 q4_integer,
+                #[cfg(all(feature = "cuda", feature = "q4"))]
+                q8_experts,
                 swa: DenseKv::allocate(&stream, kv[0])?
                     .ok_or(crate::CacheError::AllocationFailed { buffer: "initial SWA KV" })?,
                 full: DenseKv::allocate(&stream, kv[1])?
@@ -1038,6 +1052,18 @@ impl Device {
             };
         }
         false
+    }
+
+    /// Decode experts take Q8 activations (CUDA Q4 models; INK_Q4_INTEGER_GU=0 disables).
+    pub(super) fn q8_experts(&self) -> bool {
+        #[cfg(all(feature = "cuda", feature = "q4"))]
+        {
+            self.q8_experts
+        }
+        #[cfg(not(all(feature = "cuda", feature = "q4")))]
+        {
+            false
+        }
     }
 
     pub(super) fn q4_integer_prefill(&self) -> bool {

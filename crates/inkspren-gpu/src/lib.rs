@@ -359,7 +359,11 @@ impl Engine {
             guidance,
         );
         #[cfg(feature = "cuda")]
-        let arena = if prefill.is_fast() { arena.with_decode_partials(decode_splits()) } else { arena };
+        let arena = if prefill.is_fast() {
+            arena.with_decode_partials(decode_splits()).with_decode_q8()
+        } else {
+            arena
+        };
         let cache = Geometry::new(&model, encoding);
         let device = Device::new(
             &model,

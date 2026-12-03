@@ -32,6 +32,7 @@
 //    offsets inside their 34/22-byte blocks and are read as bytes.
 #include "dense_dequant.h"
 #include "verifier_prefix.h"
+#include "routed_q4_layout.h"
 #include "routed_q4_scratch.h"
 
 namespace {
@@ -849,6 +850,89 @@ __device__ __forceinline__ void moe_down(const MoeArgs &a, const uchar *W, const
 INK_KERNEL(k_moe_gu) {
     moe_gu(arg<MoeArgs>(packed_args), W, A, blockIdx.y);
 }
+
+#if defined(__CUDACC__)
+namespace {
+using ink_routed_q4::ActivationGroup;
+
+struct alignas(16) MoeQ8Lds {
+    ActivationGroup x[E / 32];
+    int32_t half_sum[E / 16];
+};
+
+// Lane j of a row owns qs bytes [16j, 16j + 16) of each Q4_K block: values 16(j % 2).. of
+// group 2(j / 2) in the low nibbles and of group 2(j / 2) + 1 in the high nibbles.
+__device__ __forceinline__ float q4k_q8_dot(uint4 head, uint4 qs, uint j, uint block,
+                                            const MoeQ8Lds &x) {
+    const uint32_t scales[3] = {head.y, head.z, head.w};
+    half dm[2];
+    ink_memcpy(dm, &head, sizeof(dm));
+    const uint g = 2 * (j / 2), h = j % 2, xg = block * 8 + g;
+    const uint32_t words[4] = {qs.x, qs.y, qs.z, qs.w};
+    int lo = 0, hi = 0;
+    #pragma unroll
+    for (uint i = 0; i < 4; ++i) {
+        lo = ink_dot4_s8(words[i] & 0x0f0f0f0fu, x.x[xg].values.q[4 * h + i], lo);
+        hi = ink_dot4_s8((words[i] >> 4) & 0x0f0f0f0fu, x.x[xg + 1].values.q[4 * h + i], hi);
+    }
+    const float d = __half2float(dm[0]), dmin = __half2float(dm[1]);
+    const auto s0 = ink_routed_q4::scale_min(scales, g), s1 = ink_routed_q4::scale_min(scales, g + 1);
+    return x.x[xg].values.d * (d * s0.scale * lo - dmin * s0.min * x.half_sum[2 * xg + h])
+         + x.x[xg + 1].values.d * (d * s1.scale * hi - dmin * s1.min * x.half_sum[2 * xg + 2 + h]);
+}
+} // namespace
+
+// Grid (groups / 16), 128 threads: eight lanes per group.
+INK_KERNEL(k_quantize_q8_groups) {
+    const auto a = arg<Q8GroupArgs>(packed_args);
+    const uint g = blockIdx.x * 16 + threadIdx.x / 8;
+    if (g >= a.groups) return;
+    auto *out = reinterpret_cast<ActivationGroup *>(A + a.out_off);
+    ink_routed_q4::quantize_group(A + a.in_off + 32 * g, out[g], threadIdx.x % 8);
+}
+
+// Q4_K gate/up against the expert input's activation groups. Grid (FF / 8, TOPK), 128 threads: gate rows
+// i..i+7 and up rows FF+i..FF+i+7 of the expert routed in slot blockIdx.y, 8 lanes per row.
+INK_KERNEL(k_moe_gu_q8) {
+    const auto a = arg<MoeQ8Args>(packed_args);
+    const MoeArgs &m = a.moe;
+    __shared__ MoeQ8Lds x;
+    __shared__ float rows[16];
+    const uint tid = threadIdx.x, row = tid / 8, j = tid % 8, k = blockIdx.y;
+    const uint i = blockIdx.x * 8 + row % 8;
+    const int e = int(A[m.sel_off + k]);
+    const uchar *w = W + (ulong(m.gu_hi) << 32 | m.gu_lo) + ulong(e) * m.gu_expert_bytes
+                   + ulong(row < 8 ? i : FF + i) * m.gu_row_bytes;
+    constexpr uint nb = E / QK_K;
+    uint4 head[nb], qs[nb];
+    #pragma unroll
+    for (uint b = 0; b < nb; ++b) {
+        head[b] = *reinterpret_cast<const uint4 *>(w + b * sizeof(block_q4_K));
+        qs[b] = *reinterpret_cast<const uint4 *>(w + b * sizeof(block_q4_K) + 16 + 16 * j);
+    }
+    const auto *src = reinterpret_cast<const uint4 *>(A + a.q8_off);
+    for (uint n = tid; n < sizeof(x.x) / 16; n += blockDim.x) reinterpret_cast<uint4 *>(x.x)[n] = src[n];
+    __syncthreads();
+    for (uint n = tid; n < E / 16; n += blockDim.x) {
+        int s = 0;
+        #pragma unroll
+        for (uint q = 0; q < 4; ++q) s = ink_dot4_s8(0x01010101u, x.x[n / 2].values.q[4 * (n % 2) + q], s);
+        x.half_sum[n] = s;
+    }
+    __syncthreads();
+    float acc = 0.0f;
+    #pragma unroll
+    for (uint b = 0; b < nb; ++b) acc += q4k_q8_dot(head[b], qs[b], j, b, x);
+    for (uint offset = 4; offset != 0; offset /= 2) acc += ink_subwarp_xor<8>(acc, int(offset));
+    if (j == 0) rows[row] = acc;
+    __syncthreads();
+    if (tid < 8) {
+        const float gt = rows[tid], up = rows[8 + tid];
+        const float act = m.beta * tanhf(gt / m.beta) * sigm(gt) * (m.lbeta > 0 ? m.lbeta * tanhf(up / m.lbeta) : up);
+        A[m.act_off + k * FF + blockIdx.x * 8 + tid] = act;
+    }
+}
+#endif
 
 INK_KERNEL(k_moe_down) {
     moe_down<false>(arg<MoeArgs>(packed_args), W, PB, A, CS, 0);

@@ -124,6 +124,19 @@ struct HotWeights {
 };
 
 template <typename T> struct HotArgs { HotWeights hot; T moe; };
+
+// Scalar MoE whose current operand is packed as routed_q4 activation groups at q8_off.
+struct MoeQ8Args {
+    MoeArgs moe;
+    uint q8_off;
+};
+static_assert(sizeof(MoeQ8Args) == 116);
+
+// groups 32-value groups from in_off packed to routed_q4 activation groups at out_off.
+struct Q8GroupArgs {
+    uint in_off, out_off, groups;
+};
+static_assert(sizeof(Q8GroupArgs) == 12);
 static_assert(sizeof(HotWeights) == 32);
 static_assert(sizeof(HotArgs<MoeArgs>) == 144 && sizeof(HotArgs<MoeBatchArgs>) == 160);
 

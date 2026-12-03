@@ -2868,7 +2868,7 @@ impl<'a> Step<'a> {
             }
             return self.go(KernelId::MoeDownHot, &args, (E / 4, 1, 1), 64);
         }
-        self.go(KernelId::MoeGu, moe, (FF / 4, TOPK, 1), 128)?;
+        self.expert_gate_up(moe)?;
         if q4_sensor {
             self.device.run_q4_moe_sensors_decode(
                 self.weight,
@@ -2878,6 +2878,25 @@ impl<'a> Step<'a> {
             )?;
         }
         self.go(KernelId::MoeDown, moe, (E / 4, 1, 1), 64)
+    }
+
+    /// Packs `groups` 32-value groups at `in_off` into the arena's Q8 region.
+    #[cfg(feature = "cuda")]
+    fn quantize_q8_groups(&mut self, q8: u32, in_off: u32, groups: usize) -> Result<u32> {
+        let out_off = self.ar.tail_at(q8, self.arena_index);
+        let args = super::abi::Q8GroupArgs { in_off, out_off, groups: groups as u32 };
+        self.go(KernelId::QuantizeQ8Groups, &args, (groups.div_ceil(16), 1, 1), 128)?;
+        Ok(args.out_off)
+    }
+
+    fn expert_gate_up(&mut self, moe: &MoeArgs) -> Result<()> {
+        #[cfg(feature = "cuda")]
+        if let Some(q8) = self.ar.q8.filter(|_| self.device.q8_experts()) {
+            let q8_off = self.quantize_q8_groups(q8, moe.x_off, E / 32)?;
+            let args = super::abi::MoeQ8Args { moe: *moe, q8_off };
+            return self.go(KernelId::MoeGuQ8, &args, (FF / 8, TOPK, 1), 128);
+        }
+        self.go(KernelId::MoeGu, moe, (FF / 4, TOPK, 1), 128)
     }
 
     fn grouped_experts(

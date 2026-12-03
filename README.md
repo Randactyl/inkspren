@@ -74,7 +74,7 @@ ROCm inference uses the `fast` execution profile for both sampled and greedy gen
 - Pass `--greedy` when you want the highest-scoring token at every step (this is usually bad, we default to temp=1.0 sampled, it's often faster).
 - Pass `--profile reference` when you want to compare execution schedules against the reference path.
 - `bench` always uses greedy decoding, and `check --reference` compares prompt logits against a reference dump.
-- The `fast` profile uses spare VRAM for wider prompt batches. On `Q4` models, you can set `INK_Q4_INTEGER_GU=0` to compare against floating-point gate/up projections without changing the rest of the profile.
+- The `fast` profile uses spare VRAM for wider prompt batches. On `Q4` models, you can set `INK_Q4_INTEGER_GU=0` to compare against floating-point expert projections without changing the rest of the profile (on CUDA this covers decode as well as prefill).
 
 ### Models and speculative drafting
 

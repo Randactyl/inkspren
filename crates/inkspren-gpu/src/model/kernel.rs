@@ -63,6 +63,8 @@ kernels! {
     MoePostPar => "k_moe_post_par",
     MoePostCs => "k_moe_post_cs",
     MoeGu => "k_moe_gu",
+    QuantizeQ8Groups => "k_quantize_q8_groups",
+    MoeGuQ8 => "k_moe_gu_q8",
     MoeDown => "k_moe_down",
     MoeGuBatch => "k_moe_gu_batch",
     Q4RouteSparse => "k_q4_route_sparse",
