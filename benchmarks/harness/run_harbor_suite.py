@@ -182,18 +182,24 @@ def load_albedo_daemon() -> tuple[str, str]:
     return url, tok
 
 
-def start_albedo_bridge(
+def start_http_bridge(
     host: str,
     port: int,
-    albedo_url: str,
-    albedo_token: str,
+    upstream_url: str,
+    *,
+    bearer_token: str = "",
+    albedo_prefix: bool = False,
     rewrite_model: str = "",
+    keepalive_s: float = 5.0,
 ) -> http.server.ThreadingHTTPServer:
-    """Host-side reverse proxy on docker0 (172.17.0.1) forwarding to local albedo proxy
-    and injecting the Bearer token without exposing it inside containers."""
-    parsed = urllib.parse.urlparse(albedo_url)
+    """Host-side reverse proxy on docker0 (172.17.0.1) forwarding to a local LLM server
+    (inkspren or albedo). For non-streaming JSON POSTs that take longer than `keepalive_s`
+    seconds, switches to `Transfer-Encoding: chunked` and emits RFC 8259 leading JSON
+    whitespace (`" "`) every `keepalive_s` seconds so Harbor's `gost` egress sidecar
+    (which has a hardcoded 15s `readTimeout` on HTTP responses) never drops long turns."""
+    parsed = urllib.parse.urlparse(upstream_url)
     upstream_host = parsed.hostname or "127.0.0.1"
-    upstream_port = parsed.port or 34977
+    upstream_port = parsed.port or (443 if parsed.scheme == "https" else 80)
 
     class Handler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -204,30 +210,52 @@ def start_albedo_bridge(
         def _forward(self, method: str) -> None:
             length = int(self.headers.get("Content-Length") or 0)
             body = self.rfile.read(length) if length > 0 else b""
-            if rewrite_model and body and "json" in (self.headers.get("Content-Type") or "").lower():
+            content_type = self.headers.get("Content-Type", "application/json")
+            is_json = "json" in content_type.lower()
+            is_stream = False
+            if body and is_json:
                 try:
                     obj = json.loads(body)
-                    if isinstance(obj, dict) and "model" in obj:
-                        obj["model"] = rewrite_model
-                        body = json.dumps(obj).encode("utf-8")
+                    if isinstance(obj, dict):
+                        is_stream = bool(obj.get("stream", False))
+                        if rewrite_model and "model" in obj:
+                            obj["model"] = rewrite_model
+                            body = json.dumps(obj).encode("utf-8")
                 except Exception:
                     pass
             path = self.path
-            if path.startswith("/v1/"):
-                up_path = "/extensions/proxy" + path
-            elif path.startswith("/extensions/proxy/"):
-                up_path = path
+            if albedo_prefix:
+                if path.startswith("/v1/"):
+                    up_path = "/extensions/proxy" + path
+                elif path.startswith("/extensions/proxy/"):
+                    up_path = path
+                else:
+                    up_path = "/extensions/proxy/v1/" + path.lstrip("/")
             else:
-                up_path = "/extensions/proxy/v1/" + path.lstrip("/")
-            hdrs = {
-                "Authorization": f"Bearer {albedo_token}",
-                "Content-Type": self.headers.get("Content-Type", "application/json"),
+                up_path = path
+
+            hdrs: dict[str, str] = {
+                "Content-Type": content_type,
                 "Accept": self.headers.get("Accept", "*/*"),
                 "Connection": "close",
             }
+            if bearer_token:
+                hdrs["Authorization"] = f"Bearer {bearer_token}"
+            else:
+                for passthrough in ("Authorization", "x-api-key", "anthropic-version", "anthropic-beta"):
+                    val = self.headers.get(passthrough)
+                    if val is not None:
+                        hdrs[passthrough] = val
             if body:
                 hdrs["Content-Length"] = str(len(body))
-            conn = http.client.HTTPConnection(upstream_host, upstream_port, timeout=1800)
+
+            # Non-streaming JSON POSTs use background fetch + chunked whitespace keepalive
+            # if upstream generation exceeds keepalive_s (avoids gost 15s readTimeout).
+            if method == "POST" and is_json and not is_stream and keepalive_s > 0:
+                self._forward_json_keepalive(method, up_path, body, hdrs)
+                return
+
+            conn = http.client.HTTPConnection(upstream_host, upstream_port, timeout=3600)
             try:
                 conn.request(method, up_path, body=body if body else None, headers=hdrs)
                 resp = conn.getresponse()
@@ -256,6 +284,88 @@ def start_albedo_bridge(
             finally:
                 conn.close()
 
+        def _forward_json_keepalive(
+            self,
+            method: str,
+            up_path: str,
+            body: bytes,
+            hdrs: dict[str, str],
+        ) -> None:
+            conn = http.client.HTTPConnection(upstream_host, upstream_port, timeout=3600)
+            done = threading.Event()
+            result: dict[str, Any] = {}
+
+            def _worker() -> None:
+                try:
+                    conn.request(method, up_path, body=body if body else None, headers=hdrs)
+                    resp = conn.getresponse()
+                    result["status"] = resp.status
+                    result["reason"] = resp.reason
+                    result["headers"] = resp.getheaders()
+                    result["body"] = resp.read()
+                except Exception as exc:
+                    result["exc"] = exc
+                finally:
+                    done.set()
+
+            t = threading.Thread(target=_worker, daemon=True)
+            t.start()
+            try:
+                if done.wait(timeout=keepalive_s):
+                    # Fast path (< keepalive_s): forward status, headers, and body verbatim.
+                    if "exc" in result:
+                        msg = json.dumps({"error": {"message": str(result["exc"]), "type": "proxy_error"}}).encode()
+                        self.send_response(502)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("Content-Length", str(len(msg)))
+                        self.send_header("Connection", "close")
+                        self.end_headers()
+                        self.wfile.write(msg)
+                        return
+                    resp_body: bytes = result["body"]
+                    self.send_response(result["status"], result["reason"])
+                    for k, v in result["headers"]:
+                        kl = k.lower()
+                        if kl in ("transfer-encoding", "connection", "keep-alive", "content-length"):
+                            continue
+                        self.send_header(k, v)
+                    self.send_header("Content-Length", str(len(resp_body)))
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    self.wfile.write(resp_body)
+                    self.wfile.flush()
+                    return
+
+                # Slow path (>= keepalive_s): commit chunked 200 OK JSON headers and emit
+                # leading JSON whitespace heartbeats until upstream finishes.
+                self.send_response(200, "OK")
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Transfer-Encoding", "chunked")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(b"1\r\n \r\n")
+                self.wfile.flush()
+
+                while not done.wait(timeout=keepalive_s):
+                    self.wfile.write(b"1\r\n \r\n")
+                    self.wfile.flush()
+
+                if "exc" in result:
+                    payload = json.dumps(
+                        {"type": "error", "error": {"type": "api_error", "message": str(result["exc"])}}
+                    ).encode("utf-8")
+                else:
+                    payload = result["body"]
+                if payload:
+                    self.wfile.write(f"{len(payload):x}\r\n".encode("ascii") + payload + b"\r\n")
+                self.wfile.write(b"0\r\n\r\n")
+                self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                # Downstream disconnected; close upstream socket so inkspren cancels inference.
+                conn.close()
+            finally:
+                conn.close()
+
         def do_POST(self) -> None:
             self._forward("POST")
 
@@ -266,6 +376,25 @@ def start_albedo_bridge(
     t = threading.Thread(target=srv.serve_forever, daemon=True)
     t.start()
     return srv
+
+
+def start_albedo_bridge(
+    host: str,
+    port: int,
+    albedo_url: str,
+    albedo_token: str,
+    rewrite_model: str = "",
+) -> http.server.ThreadingHTTPServer:
+    """Host-side reverse proxy on docker0 (172.17.0.1) forwarding to local albedo proxy
+    and injecting the Bearer token without exposing it inside containers."""
+    return start_http_bridge(
+        host,
+        port,
+        albedo_url,
+        bearer_token=albedo_token,
+        albedo_prefix=True,
+        rewrite_model=rewrite_model,
+    )
 
 
 def build_harbor_cmd(
@@ -656,17 +785,24 @@ def main() -> int:
                 )
                 print(f"[harbor-runner] albedo bridge listening on {base_url} -> {albedo_url}", flush=True)
             elif not args.external_url:
+                ink_port = pick_free_port("127.0.0.1")
+                ink_url = f"http://127.0.0.1:{ink_port}"
                 server_proc = start_inkspren_server(
                     binary=Path(args.binary),
-                    host=args.host,
-                    port=port,
+                    host="127.0.0.1",
+                    port=ink_port,
                     arm=effective_arm,
                     effort=args.effort,
                     log_tokens=args.log_tokens,
                     cartridge_dirs=args.cartridge_dir,
                     cartridge_warm_tail=args.cartridge_warm_tail,
                 )
-                wait_for_server(base_url)
+                wait_for_server(ink_url)
+                bridge_srv = start_http_bridge(args.host, port, ink_url)
+                print(
+                    f"[harbor-runner] keepalive bridge listening on {base_url} -> {ink_url}",
+                    flush=True,
+                )
 
             env = os.environ.copy()
             if use_albedo:
