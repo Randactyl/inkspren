@@ -42,7 +42,13 @@ impl Sampler {
     }
 
     pub fn sample(&mut self, logits: &[f32]) -> u32 {
-        self.sample_filtered(logits, None)
+        self.sample_with_softcap(logits, self.softcap)
+    }
+
+    /// Sample from `logits` using an explicit `softcap` override (pass `0.0` when `logits` are
+    /// already post-softcap, e.g. from `LoopCD-Logits`/`Adaptive`).
+    pub fn sample_with_softcap(&mut self, logits: &[f32], softcap: f32) -> u32 {
+        self.sample_filtered_with_softcap(logits, None, softcap)
     }
 
     /// Sample from `logits` while excluding `banned` (used only by opt-in
@@ -63,10 +69,10 @@ impl Sampler {
             }
             return best_id.unwrap_or(banned);
         }
-        self.sample_filtered(logits, Some(banned))
+        self.sample_filtered_with_softcap(logits, Some(banned), self.softcap)
     }
 
-    fn sample_filtered(&mut self, logits: &[f32], banned: Option<u32>) -> u32 {
+    fn sample_filtered_with_softcap(&mut self, logits: &[f32], banned: Option<u32>, softcap: f32) -> u32 {
         // top-k on raw logits (softcap is monotonic, so the order is the same).
         // `total_cmp` keeps a NaN logit ordered instead of panicking.
         let avail = logits.len().saturating_sub(usize::from(banned.is_some_and(|b| (b as usize) < logits.len())));
@@ -97,7 +103,7 @@ impl Sampler {
         }
         self.cand
             .sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-        self.sample_sorted_candidates()
+        self.sample_sorted_candidates(softcap)
     }
 
     /// Exact fast path over GPU-extracted top candidates (`[count, gmax, Z, bad, (raw, id)...]`).
@@ -124,7 +130,7 @@ impl Sampler {
             .sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
         if self.top_k <= count {
             self.cand.truncate(self.top_k);
-            return Some(self.sample_sorted_candidates());
+            return Some(self.sample_sorted_candidates(self.softcap));
         }
         // top_k > count: safe when top_p < 1.0 and our candidates already cover top_p * Z.
         if self.top_p < 1.0 {
@@ -159,9 +165,9 @@ impl Sampler {
         None
     }
 
-    fn sample_sorted_candidates(&mut self) -> u32 {
+    fn sample_sorted_candidates(&mut self, softcap: f32) -> u32 {
         // Softcap, temperature and softmax happen in the candidate slots themselves.
-        let c = self.softcap;
+        let c = softcap;
         let t = self.temp;
         for slot in &mut self.cand {
             slot.0 = (if c > 0.0 { c * (slot.0 / c).tanh() } else { slot.0 }) / t;

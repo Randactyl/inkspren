@@ -81,6 +81,8 @@ pub enum Kv4Selection {
 pub enum GpuProfile {
     Fast,
     Reference,
+    /// Fast kernels + 3-pass batch-invariant stage-mass MoE routing (`[m85, tk2(d50), m70, m75, m85]`).
+    Ws3p,
 }
 
 impl GpuProfile {
@@ -93,6 +95,33 @@ impl GpuProfile {
             requested.unwrap_or(Self::Fast)
         } else {
             Self::Reference
+        }
+    }
+
+    /// Per-stage `(pad0, pad1)` packed `MoeArgs` routing options for the given traversal slot
+    /// (`0..6` Prelude, `6..18` Pass 0, `24..36` Pass 1, `36..48` Pass 2, `18..24` Coda).
+    /// Returns `(0, 0)` for `Fast` and `Reference` (bit-exact unmodified Top-8).
+    #[inline]
+    pub const fn stage_moe_pack(self, slot: usize) -> (u32, u32) {
+        match self {
+            Self::Fast | Self::Reference => (0, 0),
+            Self::Ws3p => {
+                const M85: (u32, u32) = (8 | (3 << 16) | (85 << 24), 8 | (50 << 8));
+                const TK2: (u32, u32) = (2, 8 | (50 << 8));
+                const M70: (u32, u32) = (8 | (2 << 16) | (70 << 24), 8 | (50 << 8));
+                const M75: (u32, u32) = (8 | (2 << 16) | (75 << 24), 8 | (50 << 8));
+                if slot < 6 {
+                    M85 // Prelude
+                } else if slot < 18 {
+                    TK2 // Pass 0
+                } else if slot < 24 {
+                    M85 // Coda
+                } else if slot < 36 {
+                    M70 // Pass 1
+                } else {
+                    M75 // Pass 2
+                }
+            }
         }
     }
 }

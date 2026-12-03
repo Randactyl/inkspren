@@ -172,6 +172,10 @@ __device__ __forceinline__ void gate_up(
     const uint32_t row = blockIdx.x * waves + (threadIdx.x >> 5);
     const uint32_t slot = blockIdx.y;
     const float id = routes[slot];
+    if (pruned_route(id)) {
+        if (lane == 0) act[slot * hidden + row] = 0.0f;
+        return;
+    }
     float value = invalid();
     if (valid_route(id)) {
         const auto expert = uint32_t(id);
@@ -568,6 +572,7 @@ template <Down F>
 __device__ __forceinline__ float down_wave(
     const uint8_t *__restrict__ stack, const ExpertAddress *__restrict__ addresses,
     float id, const Q8_1 *__restrict__ x, uint32_t row, uint32_t lane) {
+    if (pruned_route(id)) return 0.0f;
     if (valid_route(id)) {
         const auto expert = uint32_t(id);
         const auto base = addresses

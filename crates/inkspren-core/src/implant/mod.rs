@@ -290,6 +290,58 @@ impl PersonaPartMask {
     }
 }
 
+/// Configuration for thinking-only L17->Coda effort-compression residual steering.
+#[derive(Clone, Debug, PartialEq, facet::Facet)]
+pub struct ThinkCompressConfig {
+    /// Steering scale along `v_eff_l17` (default `5.0`, Eris's Pareto knee).
+    #[facet(default = 5.0f32)]
+    pub scale: f32,
+    /// Optional override path for the `.f32` direction vector (defaults to embedded `think_effort_l17.f32`).
+    #[facet(default)]
+    pub dir: Option<std::path::PathBuf>,
+}
+
+impl Default for ThinkCompressConfig {
+    fn default() -> Self {
+        Self {
+            scale: 5.0,
+            dir: None,
+        }
+    }
+}
+
+impl ThinkCompressConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        if !self.scale.is_finite() || self.scale < 0.0 {
+            return Err("think-compress scale must be finite and non-negative".into());
+        }
+        Ok(())
+    }
+}
+
+impl std::str::FromStr for ThinkCompressConfig {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let s = s.trim();
+        if s.is_empty() {
+            return Ok(Self::default());
+        }
+        let (scale_s, dir) = match s.split_once(':') {
+            Some((a, b)) if !b.trim().is_empty() => {
+                (a.trim(), Some(std::path::PathBuf::from(b.trim())))
+            }
+            _ => (s, None),
+        };
+        let scale: f32 = scale_s
+            .parse()
+            .map_err(|_| format!("invalid think-compress scale {scale_s:?}"))?;
+        let cfg = Self { scale, dir };
+        cfg.validate()?;
+        Ok(cfg)
+    }
+}
+
 /// Declarative runtime patch primitives unified across all five implant families.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PatchSpec {
@@ -335,12 +387,15 @@ pub enum PatchSpec {
         strength: f32,
         parts: PersonaPartMask,
     },
+    /// Thinking-only L17->Coda effort-compression residual steering (`PreVisit` at `LOOP_END`).
+    ThinkCompressCoda(ThinkCompressConfig),
 }
 
 impl PatchSpec {
     pub fn name(&self) -> &str {
         match self {
             Self::LoopCd { .. } => "loopcd",
+            Self::ThinkCompressCoda { .. } => "think-compress",
             Self::SparseMoeSensor { name, .. }
             | Self::SparseMoeWriter { name, .. }
             | Self::AttnHeadScale { name, .. }
@@ -355,6 +410,7 @@ impl PatchSpec {
             Self::LoopCd { .. } => HookMask::EMPTY
                 .with(HookSite::PreVisit)
                 .with(HookSite::PostVisit),
+            Self::ThinkCompressCoda { .. } => HookMask::EMPTY.with(HookSite::PreVisit),
             Self::SparseMoeSensor { .. } | Self::SparseMoeWriter { .. } => {
                 HookMask::EMPTY.with(HookSite::PostMoeExperts)
             }
@@ -461,6 +517,13 @@ impl PatchPlan {
                     PatchSpec::LoopCd { alpha } => {
                         mix_bytes(&mut h, b"loopcd");
                         mix_f32(&mut h, *alpha);
+                    }
+                    PatchSpec::ThinkCompressCoda(cfg) => {
+                        mix_bytes(&mut h, b"think-compress-coda");
+                        mix_f32(&mut h, cfg.scale);
+                        if let Some(p) = &cfg.dir {
+                            mix_bytes(&mut h, p.to_string_lossy().as_bytes());
+                        }
                     }
                     PatchSpec::SparseMoeSensor {
                         layer,

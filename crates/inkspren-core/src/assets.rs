@@ -134,6 +134,48 @@ const SHORTLIST: Asset = Asset {
     url: "https://raw.githubusercontent.com/Chromadera/nib/930d82ba93a5419cec05d7fae3d226fa4e19cf26/models/draft_shortlist.bin",
 };
 
+/// Embedded thinking-only L17-Coda effort-compression direction (2304 x f32 little-endian).
+pub const DEFAULT_THINK_EFFORT_L17_BYTES: &[u8] = include_bytes!("../assets/think_effort_l17.f32");
+
+/// Load the L17-Coda thinking-effort direction vector (from `override_path` if given,
+/// otherwise from the embedded default asset).
+pub fn load_think_effort_l17(override_path: Option<&Path>) -> io::Result<Vec<f32>> {
+    let raw_owned;
+    let bytes: &[u8] = match override_path {
+        Some(path) => {
+            raw_owned = fs::read(path).map_err(|e| at_path("read think-effort vector", path, e))?;
+            &raw_owned
+        }
+        None => DEFAULT_THINK_EFFORT_L17_BYTES,
+    };
+    if bytes.is_empty() || bytes.len() % 4 != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("think-effort vector byte length {} is not a positive multiple of 4", bytes.len()),
+        ));
+    }
+    Ok(bytes
+        .chunks_exact(4)
+        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+        .collect())
+}
+
+/// Locate an optional sidecar file (e.g. `.ipatch` or calibration data) across standard dirs.
+pub fn find_sidecar(filename: &str) -> Option<PathBuf> {
+    let direct = PathBuf::from(filename);
+    if direct.is_file() {
+        return Some(direct);
+    }
+    let mut candidates = vec![PathBuf::from("models").join(filename)];
+    if let Some(home) = env_path("HOME") {
+        candidates.push(home.join(".inkling/models").join(filename));
+    }
+    if let Some(local) = Cache::from_env().local {
+        candidates.push(local.join(filename));
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+
 pub fn resolve_target(choice: TargetChoice) -> io::Result<PathBuf> {
     let kind = match choice {
         TargetChoice::Local(path) => return local_file(&path),
@@ -144,9 +186,15 @@ pub fn resolve_target(choice: TargetChoice) -> io::Result<PathBuf> {
         TargetKind::Iq2 => (IQ2, None),
         TargetKind::Q4 => (
             Q4,
-            env_path("HOME").map(|home| {
-                home.join(".lmstudio/models/lmstudio-community/Inkling-2-Mini-GGUF")
-                    .join(Q4.name)
+            env_path("HOME").and_then(|home| {
+                let lms = home
+                    .join(".lmstudio/models/lmstudio-community/Inkling-2-Mini-GGUF")
+                    .join(Q4.name);
+                if lms.is_file() {
+                    Some(lms)
+                } else {
+                    Some(home.join(".inkling/models").join(Q4.name))
+                }
             }),
         ),
     };
@@ -167,11 +215,15 @@ pub fn is_draft_target(path: &Path) -> io::Result<bool> {
 
 pub fn resolve_draft(kind: DraftKind) -> io::Result<DraftAssets> {
     let cache = Cache::from_env();
-    let (asset, override_name) = match kind {
-        DraftKind::DSpark => (DSPARK, "INK_DSPARK_MODEL"),
-        DraftKind::DFlash2 => (DFLASH2, "INK_DFLASH2_MODEL"),
+    let (asset, override_name, legacy) = match kind {
+        DraftKind::DSpark => (
+            DSPARK,
+            "INK_DSPARK_MODEL",
+            env_path("HOME").map(|home| home.join(".inkling/models").join(DSPARK.name)),
+        ),
+        DraftKind::DFlash2 => (DFLASH2, "INK_DFLASH2_MODEL", None),
     };
-    let model = cache.resolve(asset, env_path(override_name).as_deref(), None, download)?;
+    let model = cache.resolve(asset, env_path(override_name).as_deref(), legacy.as_deref(), download)?;
     let shortlist = match kind {
         DraftKind::DSpark => Some(cache.resolve(
             SHORTLIST,

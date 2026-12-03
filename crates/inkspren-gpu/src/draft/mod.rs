@@ -582,6 +582,12 @@ impl Session<'_> {
             if let Some(id) = checked.crossing_offer(keep, next) {
                 runtime.detector = Detector::Scalar { pos: pos + keep, id };
             }
+            for &tok in &ids[..keep] {
+                self.engine.device.observe_committed_token(tok);
+            }
+            if let Some(tok) = next {
+                self.engine.device.observe_committed_token(tok);
+            }
             if self.engine.device.flush_cycle_escape()? {
                 runtime.detector = Detector::CheckLive;
             }

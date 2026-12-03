@@ -61,6 +61,18 @@ pub(crate) enum Command {
     /// Work with pre-compiled IKV cartridges: inspect, pack, read, verify, check, task-bench,
     /// harness.
     Cartridge(#[facet(flatten)] super::cartridge::CartridgeArgs),
+    /// Verify speculative drafting against exact target logits (Metal today; ROCm/CUDA pending).
+    CheckSpec,
+    /// Benchmark speculative decoding throughput (Metal today; ROCm/CUDA pending).
+    BenchSpec,
+    /// Benchmark Turbo decoding (WS3P / QuaRot dnQ4 / DSpark; Metal today; ROCm/CUDA pending).
+    BenchTurbo,
+    /// Verify LoopCD (Hidden / Logits / Adaptive) against reference (Metal today; ROCm/CUDA pending).
+    CheckLoopcd,
+    /// Calibrate LoopCD / weight-space `.ipatch` sidecar (Metal today; ROCm/CUDA pending).
+    CalibrateLoopcd,
+    /// Run mechanistic interpretability & L17-Coda effort-circuit diagnostics (Metal today; ROCm/CUDA pending).
+    DiagMechinterp,
     /// Run Metal diagnostics: state, bw, kbench, kgemm, kmode, kmoe, kmoepf, kpeak, ksg, kvdump,
     /// kvprune, kvscreen, lazytest, prof, prof-pf, qclip, routes, vcost.
     #[cfg(all(target_os = "macos", feature = "metal"))]
@@ -131,6 +143,12 @@ impl Command {
             ))]
             Self::ForkExact(_) => "fork-exact",
             Self::Cartridge(args) => args.name(),
+            Self::CheckSpec => "check-spec",
+            Self::BenchSpec => "bench-spec",
+            Self::BenchTurbo => "bench-turbo",
+            Self::CheckLoopcd => "check-loopcd",
+            Self::CalibrateLoopcd => "calibrate-loopcd",
+            Self::DiagMechinterp => "diag-mechinterp",
             #[cfg(all(target_os = "macos", feature = "metal"))]
             Self::Debug(_) => "debug",
             #[cfg(all(target_os = "macos", feature = "metal"))]
@@ -221,6 +239,7 @@ pub(crate) enum Profile {
     #[default]
     Fast,
     Reference,
+    Ws3p,
 }
 
 impl From<Profile> for inkspren_core::GpuProfile {
@@ -228,6 +247,7 @@ impl From<Profile> for inkspren_core::GpuProfile {
         match value {
             Profile::Fast => Self::Fast,
             Profile::Reference => Self::Reference,
+            Profile::Ws3p => Self::Ws3p,
         }
     }
 }
@@ -418,6 +438,21 @@ pub(crate) struct Settings {
     /// Trailing tokens of each spliced span to prefill normally for SWA/conv warmup (default 0).
     #[facet(default)]
     pub(crate) cartridge_warm_tail: usize,
+    /// Enable or disable the fast preset (WS3P + DSpark + L17-Coda; Metal today; ROCm/CUDA pending).
+    #[facet(default)]
+    pub(crate) fast: Option<bool>,
+    /// Repack MoE down-projection weights to Q4_0 on GPU (Metal today; ROCm/CUDA pending).
+    #[facet(default)]
+    pub(crate) dn_q4: bool,
+    /// Apply QuaRot WHT-32 rotation when repacking MoE down-projection weights to Q4_0.
+    #[facet(default)]
+    pub(crate) dn_q4_wht: bool,
+    /// Path to a calibrated weight-space `.ipatch` sidecar file (Metal today; ROCm/CUDA pending).
+    #[facet(default)]
+    pub(crate) ws_patch: Option<PathBuf>,
+    /// Override recurrent loop pass count (1..=3; Metal today; ROCm/CUDA pending).
+    #[facet(default)]
+    pub(crate) n_pass: Option<usize>,
 }
 
 /// Native inference engine for Thinking Machines' Inkling 2 Mini.
@@ -597,6 +632,7 @@ pub(crate) const SETTING_FIELDS: &[&str] = &[
     "active_kv_mib", "active_device_kv_mib", "admitted_requests", "output_buffer_kib",
     "serve_progress_secs", "serve_log_tokens", "serve_trace", "strict_tool_json", "loop_break", "patches",
     "tool_prefix_files", "cartridge_dirs", "cartridge_min_tokens", "cartridge_warm_tail",
+    "fast", "dn_q4", "dn_q4_wht", "ws_patch", "n_pass",
 ];
 
 /// The fallback that applies when a backend ignores a setting.
@@ -780,6 +816,11 @@ pub(crate) enum UsageError {
     PolicyMode,
     /// --reference and -m MODEL are exclusive
     PolicyModeExclusive,
+    /// {feature} is not yet implemented on {backend}
+    NotYetImplementedOnBackend {
+        feature: smol_str::SmolStr,
+        backend: &'static str,
+    },
     /// {message}
     Message { message: smol_str::SmolStr },
 }
@@ -813,7 +854,21 @@ pub(crate) fn unsupported(setting: &str, backend: Backend, value: &str) -> Optio
         (Backend::Metal, "kv_v8_on_spill" | "kv_exact") => Some(UsageError::PagerOptionOnMetal { flag: UsageError::flag(setting) }),
         (Backend::Metal | Backend::Cuda, "kv4") => Some(UsageError::Kv4Backend),
         (Backend::Metal, "local_slots" | "reuse_prefix_tokens") => Some(UsageError::GpuChatMode { flag: UsageError::flag(setting) }),
-        (_, "drafter") if value == "dspark" || value == "dflash2" => {
+        (
+            Backend::Rocm | Backend::Cuda,
+            "fast" | "dn_q4" | "dn_q4_wht" | "ws_patch" | "n_pass",
+        ) => Some(UsageError::NotYetImplementedOnBackend {
+            feature: format!("--{}", UsageError::flag(setting)).into(),
+            backend: backend.name(),
+        }),
+        (_, "drafter") if value == "dspark" => {
+            if backend == Backend::Metal || (backend == Backend::Rocm && cfg!(all(feature = "rocm", feature = "iq3"))) {
+                None
+            } else {
+                Some(UsageError::DrafterBackend { value: value.into() })
+            }
+        }
+        (_, "drafter") if value == "dflash2" => {
             if backend == Backend::Rocm && cfg!(all(feature = "rocm", feature = "iq3")) {
                 None
             } else {
@@ -1071,7 +1126,8 @@ mod tests {
         );
         assert_eq!(unsupported("kv4", Backend::Cuda, "full"), Some(UsageError::Kv4Backend));
         assert_eq!(unsupported("local_slots", Backend::Metal, "true"), Some(UsageError::GpuChatMode { flag: "local-slots".into() }));
-        assert_eq!(unsupported("drafter", Backend::Metal, "dspark"), Some(UsageError::DrafterBackend { value: "dspark".into() }));
+        assert_eq!(unsupported("drafter", Backend::Metal, "dspark"), None);
+        assert_eq!(unsupported("drafter", Backend::Metal, "dflash2"), Some(UsageError::DrafterBackend { value: "dflash2".into() }));
         assert_eq!(unsupported("drafter", Backend::Rocm, "auto"), None);
         assert_eq!(UsageError::from("owned elsewhere"), UsageError::Message { message: "owned elsewhere".into() });
         assert_eq!(UsageError::from(String::from("owned elsewhere")), UsageError::Message { message: "owned elsewhere".into() });

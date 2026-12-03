@@ -9,11 +9,13 @@ pub mod gguf;
 pub mod guidance;
 pub mod ikv;
 pub mod implant;
+pub mod loopcd;
 pub mod multistream;
 pub mod policy;
 pub mod renderer;
 pub mod runtime;
 pub mod sampler;
+pub mod spec;
 pub mod tokenizer;
 pub mod traversal;
 

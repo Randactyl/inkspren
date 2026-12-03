@@ -97,6 +97,8 @@ pub(super) struct Step<'a> {
     paged_capture: Option<verify_graph::PagedCapture>,
     #[cfg(all(feature = "rocm", feature = "iq3"))]
     verify_patch_eager: bool,
+    #[cfg(all(feature = "rocm", feature = "iq3"))]
+    verifying: bool,
     prefill: PrefillPolicy,
     ms_strict_width: Option<usize>,
     #[cfg(any(feature = "rocm", feature = "cuda"))]
@@ -116,6 +118,30 @@ impl<'a> Step<'a> {
         #[cfg(not(all(feature = "rocm", feature = "iq3")))]
         {
             false
+        }
+    }
+
+    pub(super) fn is_decode_or_verify(&self) -> bool {
+        #[cfg(all(feature = "rocm", feature = "iq3"))]
+        {
+            self.generation || self.verifying
+        }
+        #[cfg(not(all(feature = "rocm", feature = "iq3")))]
+        {
+            self.generation
+        }
+    }
+
+    pub(super) fn verify_proposals_words(&self) -> [u32; 2] {
+        #[cfg(all(feature = "rocm", feature = "iq3"))]
+        {
+            self.verify_live.map_or([0, 0], |live| {
+                [live.proposals as u32, (live.proposals >> 32) as u32]
+            })
+        }
+        #[cfg(not(all(feature = "rocm", feature = "iq3")))]
+        {
+            [0, 0]
         }
     }
 
@@ -152,6 +178,8 @@ impl<'a> Step<'a> {
             paged_capture: None,
             #[cfg(all(feature = "rocm", feature = "iq3"))]
             verify_patch_eager: false,
+            #[cfg(all(feature = "rocm", feature = "iq3"))]
+            verifying: false,
             prefill,
             ms_strict_width: None,
             #[cfg(any(feature = "rocm", feature = "cuda"))]
@@ -735,7 +763,7 @@ impl<'a> Step<'a> {
             inkspren_core::traversal::execute(|visit, cur, blocks, msg, pinned| -> Result<usize> {
                 #[cfg(all(feature = "rocm", feature = "iq3"))]
                 self.draft_enter(visit, cur)?;
-                self.loopcd_before(visit, 1, blocks, cur)?;
+                self.loopcd_before(visit, 1, pos, blocks, cur)?;
                 let (out, moe) =
                     self.layer_inputs(pos, visit, cur, blocks, msg, &mut va, pinned)?;
                 self.experts(visit.slot, &moe)?;
@@ -935,7 +963,7 @@ impl<'a> Step<'a> {
         inkspren_core::traversal::execute(|visit, cur, blocks, msg, pinned| -> Result<usize> {
                 #[cfg(all(feature = "rocm", feature = "iq3"))]
                 self.draft_enter(visit, cur)?;
-                self.loopcd_before(visit, positions.len(), blocks, cur)?;
+                self.loopcd_before(visit, positions.len(), positions.start, blocks, cur)?;
                 if group_ffn_prep {
                     let out = self.grouped_ffn_visit(
                         positions.clone(),
@@ -2676,6 +2704,7 @@ impl<'a> Step<'a> {
             bias_off: moe.bias_off,
             sel_off: moe.sel_off,
             wscale: moe.wscale,
+            pad: [moe.pad[0], moe.pad[1], 0],
             ..Default::default()
         };
         // Separate dispatch: all workgroups' logits must be visible before selection.
@@ -2741,6 +2770,11 @@ impl<'a> Step<'a> {
             live.keep(vector);
         }
         let out = va.alloc(live);
+        let (pad0, pad1) = if self.is_decode_or_verify() {
+            self.device.stage_moe_pack(slot)
+        } else {
+            (0, 0)
+        };
         let mut ma = MoeArgs {
             logits_off: ar.rlog,
             bias_off: l.exp_bias,
@@ -2757,6 +2791,7 @@ impl<'a> Step<'a> {
             res_off: Arena::vec(mid) as i32,
             cs_off: cs_slot + ((2 * NKV * HD + E) * 3) as u32,
             convw_off: l.ffn_post_conv,
+            pad: [pad0, pad1, 0],
             ..Default::default()
         };
         if let Some(experts) = l.experts.q4() {

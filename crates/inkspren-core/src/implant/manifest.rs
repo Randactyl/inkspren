@@ -2,6 +2,7 @@
 
 use super::presets::{
     inkling2_loop_compat, loop_escape_bundle, loop_escape_static_bundle, loopcd_bundle,
+    think_compress_coda_bundle,
     LOOP_ESCAPE_SIGNAL, LOOP_ESCAPE_TAU17,
 };
 use super::{
@@ -31,6 +32,19 @@ pub fn parse_cli_spec(raw: &str) -> Result<PatchBundle, String> {
     }
     if trimmed == "loop-escape:static" {
         return Ok(loop_escape_static_bundle(OnIncompatible::Error));
+    }
+    if trimmed == "think-compress" || trimmed == "think-compress-coda" {
+        return Ok(think_compress_coda_bundle(
+            super::ThinkCompressConfig::default(),
+            OnIncompatible::Error,
+        ));
+    }
+    if let Some(rest) = trimmed
+        .strip_prefix("think-compress:")
+        .or_else(|| trimmed.strip_prefix("think-compress-coda:"))
+    {
+        let cfg: super::ThinkCompressConfig = rest.parse()?;
+        return Ok(think_compress_coda_bundle(cfg, OnIncompatible::Error));
     }
     if trimmed == "loopcd" {
         return Ok(loopcd_bundle(0.30, OnIncompatible::Error));
@@ -87,7 +101,7 @@ pub fn parse_cli_spec(raw: &str) -> Result<PatchBundle, String> {
         return parse_legacy_wsp_spec(trimmed);
     }
     Err(format!(
-        "unknown --patch spec {trimmed:?}; expected loop-escape, loop-escape:static, loopcd[:alpha], policy:<path>, imsa:<path>, persona:<p0>,<p1>, manifest:<path.json>, wsp:<spec>, or off"
+        "unknown --patch spec {trimmed:?}; expected loop-escape, loop-escape:static, loopcd[:alpha], think-compress[:scale[:path]], policy:<path>, imsa:<path>, persona:<p0>,<p1>, manifest:<path.json>, wsp:<spec>, or off"
     ))
 }
 
@@ -453,6 +467,14 @@ fn parse_patch_entry(v: &Value) -> Result<PatchSpec, String> {
         "loopcd" => Ok(PatchSpec::LoopCd {
             alpha: v["alpha"].as_f64().unwrap_or(0.30) as f32,
         }),
+        "think_compress_coda" => {
+            let cfg = super::ThinkCompressConfig {
+                scale: v["scale"].as_f64().unwrap_or(5.0) as f32,
+                dir: v["dir"].as_str().map(std::path::PathBuf::from),
+            };
+            cfg.validate()?;
+            Ok(PatchSpec::ThinkCompressCoda(cfg))
+        }
         "sparse_moe_ema_detector" => {
             let layer = v["layer"].as_u64().unwrap_or(17) as usize;
             let slot = v["slot"].as_u64().unwrap_or(47) as usize;

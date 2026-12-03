@@ -532,6 +532,14 @@ impl Engine {
     }
 
     fn start_pager(&mut self, start: usize) -> Result<cache::pager::Pager> {
+        self.start_pager_with_kv4(start, self.pager_policy.kv4)
+    }
+
+    fn start_pager_with_kv4(
+        &mut self,
+        start: usize,
+        kv4: Option<Kv4Selection>,
+    ) -> Result<cache::pager::Pager> {
         let encoding = self.cache.encoding();
         self.device.release_hot_pairs()?;
         self.device
@@ -545,7 +553,7 @@ impl Engine {
             |slot| self.cache.is_full(slot),
             self.pager_policy.page_device_cap,
         )?;
-        if let Some(selection) = self.pager_policy.kv4 {
+        if let Some(selection) = kv4 {
             assert_eq!(start, 0);
             use cache::pager::wht::{Mode, Pool, Selection};
             self.device.load_wht()?;
@@ -573,6 +581,16 @@ impl Engine {
             self.cache.capacities_now()[1]
         );
         Ok(pager)
+    }
+
+    #[cfg(feature = "rocm")]
+    fn start_auto_sparse_at_zero(&mut self, end: usize) -> Result<()> {
+        self.cache.reserve_swa(end, &mut self.device)?;
+        self.pager = Some(self.start_pager_with_kv4(0, Some(Kv4Selection::Sparse))?);
+        eprintln!(
+            "[inkspren] auto-sparse: prompt ({end} rows) exceeds dense KV8; starting WHT KV4 sparse pager at row 0"
+        );
+        Ok(())
     }
 
     fn reset_target(&mut self) -> Result<()> {
@@ -645,6 +663,36 @@ impl Engine {
         }
         self.device.set_patch_plan(&self.model, plan)?;
         self.device.set_loop_break_strength(loop_break);
+        if let Some(cfg) = self.device.implants.think_compress_coda().cloned() {
+            if cfg.scale != 0.0 {
+                let dir = inkspren_core::assets::load_think_effort_l17(cfg.dir.as_deref())
+                    .map_err(crate::Error::from)?;
+                let (think_id, end_msg_id, text_id) = match tk {
+                    Some(t) => {
+                        let special_id = |tok: &str| -> u32 {
+                            match t.encode(tok, true).as_slice() {
+                                &[id] if t.is_special(id) => id,
+                                _ => 0,
+                            }
+                        };
+                        (
+                            special_id("<|content_thinking|>"),
+                            special_id("<|end_message|>"),
+                            special_id("<|content_text|>"),
+                        )
+                    }
+                    None => (0, 0, 0),
+                };
+                self.device
+                    .enable_l17_coda(cfg.scale, &dir, think_id, end_msg_id, text_id)?;
+                if !quiet {
+                    eprintln!(
+                        "[inkspren] L17-Coda thinking compression: scale={:.2} (think={think_id} end_msg={end_msg_id} text={text_id})",
+                        cfg.scale
+                    );
+                }
+            }
+        }
         Ok(())
     }
 
@@ -820,6 +868,14 @@ impl Engine {
         {
             return Ok(false);
         }
+        #[cfg(feature = "rocm")]
+        if self.pager_policy.auto_sparse
+            && self.pager.is_none()
+            && end == new_ids
+            && !self.dense_covers(end)
+        {
+            self.start_auto_sparse_at_zero(end)?;
+        }
         let wht_active =
             self.pager_policy.kv4.is_some() || self.pager.as_ref().is_some_and(|p| p.wht.is_some());
         let (pager_bytes, wht_plan) = if wht_active {
@@ -837,7 +893,7 @@ impl Engine {
         let vocab_pad = self.model.output.rows as usize;
         let guidance = self.guidance();
         let wide_splits = if cfg!(feature = "rocm")
-            && self.pager_policy.kv4.is_some()
+            && wht_active
             && !self
                 .pager
                 .as_ref()
@@ -1386,6 +1442,7 @@ impl Session<'_> {
         if input.is_empty() {
             return Err(ScheduleError::EmptyPrompt.into());
         }
+        self.engine.device.observe_prompt_tokens(&input)?;
         let end = self
             .pos
             .checked_add(input.len())
@@ -1981,6 +2038,7 @@ fn load_command_engine(cmd: &str, options: &Opts) -> Result<(Engine, Tokenizer)>
     )?;
     engine.pager_policy.v8_on_spill = options.kv_v8_on_spill;
     let tk = Tokenizer::load(&engine.model.g);
+    engine.device.set_profile(profile);
     engine.attach_patches(cmd, &options.patches, options.no_patch, options.loop_break, options.quiet, Some(&tk))?;
     if options.kv4.is_some() {
         if engine.model.uses_mixed_iq() {
@@ -2078,10 +2136,10 @@ fn validate_kv4_options(cmd: &str, options: &Opts, profile: Profile) -> Result<(
         }
         .into());
     }
-    if profile != Profile::Fast {
+    if !matches!(profile, Profile::Fast | Profile::Ws3p) {
         return Err(ScheduleError::UnsupportedOption {
             option: "--kv4",
-            requirement: "requires --profile fast",
+            requirement: "requires --profile fast or --profile ws3p",
         }
         .into());
     }
@@ -2092,7 +2150,7 @@ fn default_auto_sparse_kv8(cmd: &str, options: &Opts, profile: Profile) -> bool 
     #[cfg(all(feature = "rocm", feature = "iq3"))]
     {
         matches!(cmd, "run" | "chat" | "serve")
-            && profile == Profile::Fast
+            && matches!(profile, Profile::Fast | Profile::Ws3p)
             && options.guidance == Guidance::Hidden
             && !options.kv_exact
             && !options.kv8
@@ -2153,6 +2211,7 @@ fn ordinary_chat(
         }
         engine.pager_policy.v8_on_spill = options.kv_v8_on_spill;
         let tk = Tokenizer::load(&engine.model.g);
+        engine.device.set_profile(profile);
         engine.attach_patches("chat", &options.patches, options.no_patch, options.loop_break, options.quiet, Some(&tk))?;
         #[cfg(all(feature = "rocm", feature = "iq3"))]
         {

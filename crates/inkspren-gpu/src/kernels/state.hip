@@ -459,9 +459,41 @@ static __device__ __forceinline__ void topk(const MoeArgs &a, float *A, const uc
         if (lane == (uint) k) { myid = win; myw = pw; }
         wsum += pw;
     }
+    if (a.pad0 == 0u) {
+        if (lane < TOPK) {
+            A[a.sel_off + lane] = (float) myid;
+            A[a.sel_off + TOPK + lane] = myw / (wsum + 1e-20f) * a.wscale;
+        }
+        return;
+    }
+    // Batch-invariant stage-mass / Top-K pruning + decoupled renormalization (WS3P).
+    // pad0: [7:0]=topk, [23:16]=pin_k, [31:24]=mass_pct; pad1: [15:8]=renorm_damp_pct.
+    const uint moe_topk = a.pad0 & 0xFFu;
+    const uint moe_pin_k = (a.pad0 >> 16) & 0xFFu;
+    const uint moe_mass_pct = (a.pad0 >> 24) & 0xFFu;
+    const uint k_cap = (moe_topk > 0u) ? (moe_topk < (uint) TOPK ? moe_topk : (uint) TOPK) : (uint) TOPK;
+    const uint renorm_damp_pct = (a.pad1 >> 8) & 0xFFu;
+    const float renorm_alpha = fminf((float) renorm_damp_pct * 0.01f, 1.0f);
+
+    bool kept = (lane < k_cap);
+    if (moe_mass_pct > 0u) {
+        const uint min_k = (moe_pin_k > 0u) ? (moe_pin_k < k_cap ? moe_pin_k : k_cap) : (4u < k_cap ? 4u : k_cap);
+        float cum = (lane < k_cap) ? myw : 0.0f;
+        #pragma unroll
+        for (uint d = 1u; d < (uint) TOPK; d <<= 1u) {
+            const float prev = ink_shfl32(cum, (lane >= d) ? (int) (lane - d) : 0);
+            if (lane >= d && lane < (uint) TOPK) cum += prev;
+        }
+        const float thr = ((float) moe_mass_pct * 0.01f) * wsum;
+        kept = (lane < k_cap) && (lane < min_k || (cum - myw) < thr);
+    }
+    const float wsum_eff = simd_sum(kept ? myw : 0.0f);
+    const float wsum_denom = (renorm_damp_pct > 0u && wsum_eff > 1e-20f)
+        ? (powf(wsum_eff, 1.0f - renorm_alpha) * powf(fmaxf(wsum, wsum_eff), renorm_alpha))
+        : wsum_eff;
     if (lane < TOPK) {
-        A[a.sel_off + lane] = (float) myid;
-        A[a.sel_off + TOPK + lane] = myw / (wsum + 1e-20f) * a.wscale;
+        A[a.sel_off + lane] = kept ? (float) myid : -1.0f;
+        A[a.sel_off + TOPK + lane] = kept ? (myw / (wsum_denom + 1e-20f) * a.wscale) : 0.0f;
     }
 }
 

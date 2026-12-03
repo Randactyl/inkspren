@@ -110,6 +110,24 @@ pub fn loopcd_bundle(alpha: f32, on_incompatible: OnIncompatible) -> PatchBundle
     }
 }
 
+/// Built-in thinking-only L17->Coda effort-compression bundle (`v_eff_l17`).
+pub fn think_compress_coda_bundle(
+    config: super::ThinkCompressConfig,
+    on_incompatible: OnIncompatible,
+) -> PatchBundle {
+    PatchBundle {
+        name: "think-compress".to_string(),
+        on_incompatible,
+        compat: CompatRequirement {
+            n_phys: Some(24),
+            n_slot: Some(48),
+            embed_dim: Some(2304),
+            ..CompatRequirement::default()
+        },
+        patches: vec![PatchSpec::ThinkCompressCoda(config)],
+    }
+}
+
 /// Selects default runtime patch bundles for a CLI command.
 ///
 /// Mirrors [`crate::guidance::select`]: `loop-escape` defaults ON with
