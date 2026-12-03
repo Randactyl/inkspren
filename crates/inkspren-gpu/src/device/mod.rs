@@ -823,14 +823,24 @@ impl Device {
         ));
         #[cfg(not(feature = "iq3"))]
         let mix_b1 = None;
-        #[cfg(feature = "iq3")]
-        let packed_dense = (model.uses_packed_iq()
-            && iq3_mode.packed_dense(prefill, std::env::var_os("INK_IQ3_PACKED_DENSE").as_deref()))
-        .then_some((
-            include_bytes!(concat!(env!("OUT_DIR"), "/qk_wmma.module")).as_slice(),
-            [KernelId::MvQkWmma].as_slice(),
-        ));
-        #[cfg(not(feature = "iq3"))]
+        #[cfg(any(feature = "iq3", all(feature = "cuda", feature = "q4")))]
+        let packed_dense = {
+            #[cfg(feature = "iq3")]
+            let iq3_dense = model.uses_packed_iq()
+                && iq3_mode.packed_dense(prefill, std::env::var_os("INK_IQ3_PACKED_DENSE").as_deref());
+            #[cfg(not(feature = "iq3"))]
+            let iq3_dense = false;
+            // CUDA also runs Q4 models' Q4_K/Q6_K prefill projections through the FP16 tiles.
+            #[cfg(all(feature = "cuda", feature = "q4"))]
+            let q4_dense = !model.uses_packed_iq() && prefill.is_fast();
+            #[cfg(not(all(feature = "cuda", feature = "q4")))]
+            let q4_dense = false;
+            (iq3_dense || q4_dense).then_some((
+                include_bytes!(concat!(env!("OUT_DIR"), "/qk_wmma.module")).as_slice(),
+                [KernelId::MvQkWmma].as_slice(),
+            ))
+        };
+        #[cfg(not(any(feature = "iq3", all(feature = "cuda", feature = "q4"))))]
         let packed_dense = None;
         for &(bytes, names) in MODULES
             .iter()

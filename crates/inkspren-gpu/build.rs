@@ -278,6 +278,7 @@ fn main() {
             module,
             "routed_gu" | "routed_down_q8" | "routed_mmvq" | "qk_wmma"
         ) && !iq3
+            && !(module == "qk_wmma" && cuda && q4)
         {
             continue;
         }
