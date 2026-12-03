@@ -132,6 +132,9 @@ struct alignas(16) ArgPack { uchar bytes[1024]; };
 #ifdef INK_PREFILL_GRAPH
 #define INK_PACK_PARAM [[maybe_unused]] const ArgPack *graph_args
 #define packed_args (*graph_args)
+#elif defined(__CUDACC__)
+// grid_constant lets arg_view take the parameter's address without nvcc copying it to the stack.
+#define INK_PACK_PARAM [[maybe_unused]] const __grid_constant__ ArgPack packed_args
 #else
 #define INK_PACK_PARAM [[maybe_unused]] ArgPack packed_args
 #endif
@@ -148,6 +151,19 @@ __device__ __forceinline__ T arg(const ArgPack &pack, uint index = 0) {
     ink_memcpy(&value, pack.bytes + sizeof(T) * index, sizeof(T));
     return value;
 }
+
+// For argument structs indexed at runtime (seg[si], job[y], tau[row]): nvcc places a local copy
+// of the whole struct on the per-thread stack, so CUDA reads the parameter in place.
+#if defined(__CUDACC__)
+template <class T>
+__device__ __forceinline__ const T &arg_view(const ArgPack &pack) {
+    static_assert(sizeof(T) <= sizeof(ArgPack));
+    return *reinterpret_cast<const T *>(pack.bytes);
+}
+#else
+template <class T>
+__device__ __forceinline__ T arg_view(const ArgPack &pack) { return arg<T>(pack); }
+#endif
 
 template <class To, class From>
 __device__ __forceinline__ To as_type(From value) {

@@ -296,7 +296,7 @@ static __device__ __forceinline__ void mv(const MvArgs &args, const uchar *W, co
 
 INK_KERNEL(k_mv) {
     extern __shared__ float quant_tiles[];
-    mv(arg<MvArgs>(packed_args), W, PB, A, CS, quant_tiles);
+    mv(arg_view<MvArgs>(packed_args), W, PB, A, CS, quant_tiles);
 }
 
 // Controlled B1 FFN only. Each router CTA independently normalizes the
@@ -329,7 +329,7 @@ INK_KERNEL(k_ffn_norm_router) {
 // Grouped FFN controller-down only. Use the same workgroup and arithmetic per arena.
 INK_KERNEL(k_mv_ffn_ctrl) {
     extern __shared__ float quant_tiles[];
-    const MvArgs args = arg<MvArgs>(packed_args);
+    const MvArgs &args = arg_view<MvArgs>(packed_args);
     mv(args, W, PB, A + blockIdx.y * args.tstride, CS, quant_tiles);
 }
 
@@ -424,7 +424,7 @@ __device__ __forceinline__ void mv_q8_tile(const Seg &s, uint row0, uint stride,
 } // namespace
 
 INK_KERNEL(k_mv_q8_proj) {
-    const auto batch = arg<MvQ8Args>(packed_args);
+    const auto &batch = arg_view<MvQ8Args>(packed_args);
     const auto &args = batch.mv;
     uint si = 0;
     while (si + 1 < args.nseg && blockIdx.x >= args.seg[si + 1].tg_start) ++si;
@@ -446,7 +446,7 @@ INK_KERNEL(k_mv_q8_proj) {
 }
 
 INK_KERNEL(k_mv_q8_proj_1r) {
-    const auto batch = arg<MvQ8Args>(packed_args);
+    const auto &batch = arg_view<MvQ8Args>(packed_args);
     const auto &args = batch.mv;
     uint si = 0;
     while (si + 1 < args.nseg && blockIdx.x >= args.seg[si + 1].tg_start) ++si;
@@ -753,7 +753,7 @@ INK_KERNEL(k_verify_q5_head_wide) {
 #endif
 
 INK_KERNEL(k_mv_qk_proj) {
-    const auto batch = arg<MvQ8Args>(packed_args);
+    const auto &batch = arg_view<MvQ8Args>(packed_args);
     const auto &args = batch.mv;
     uint si = 0;
     while (si + 1 < args.nseg && blockIdx.x >= args.seg[si + 1].tg_start) ++si;

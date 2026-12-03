@@ -213,7 +213,7 @@ __device__ __forceinline__ void project(const Seg &s, uint stride, uint row0, ui
 
 INK_KERNEL(k_mv_qk_wmma) {
     (void)KV; (void)CS; (void)toks;
-    const auto &batch = arg<MvQ8Args>(packed_args);
+    const auto &batch = arg_view<MvQ8Args>(packed_args);
     const auto &args = batch.mv;
     uint si = 0;
     while (si + 1 < args.nseg && blockIdx.x >= args.seg[si + 1].tg_start) ++si;

@@ -236,7 +236,7 @@ __device__ __forceinline__ void project_prequant(
 INK_KERNEL(k_quant_x_q8) {
     (void)W; (void)PB; (void)KV; (void)CS; (void)toks;
 #if !defined(__CUDACC__) || defined(INK_CUDA_DENSE_GFX12_LAYOUT)
-    const auto &batch = arg<MvQ8Args>(packed_args);
+    const auto &batch = arg_view<MvQ8Args>(packed_args);
     const auto &args = batch.mv;
     const Seg &s = args.seg[blockIdx.z];
     const uint tok = blockIdx.y;
@@ -265,7 +265,7 @@ INK_KERNEL(k_quant_x_q8) {
 
 INK_KERNEL(k_mv_q8_wmma) {
     (void)KV; (void)CS; (void)toks;
-    const auto &batch = arg<MvQ8Args>(packed_args);
+    const auto &batch = arg_view<MvQ8Args>(packed_args);
     const auto &args = batch.mv;
     uint si = 0;
     while (si + 1 < args.nseg && blockIdx.x >= args.seg[si + 1].tg_start) ++si;

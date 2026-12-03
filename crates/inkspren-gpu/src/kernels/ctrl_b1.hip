@@ -1,7 +1,7 @@
 #include "controller_common.h"
 
 INK_KERNEL(k_ctrl_norm_b1) {
-    const CtrlArgs a = arg<CtrlArgs>(packed_args);
+    const CtrlArgs &a = arg_view<CtrlArgs>(packed_args);
     const uint tg = blockIdx.x, tok = blockIdx.z, toff = tok * a.tstride;
     const uint tid = threadIdx.x, sg = threadIdx.x / 32, lane = threadIdx.x % 32;
     __shared__ float sh[32];

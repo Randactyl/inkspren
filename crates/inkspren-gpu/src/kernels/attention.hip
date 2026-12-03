@@ -679,7 +679,7 @@ __device__ __forceinline__ void attn_partial(
 // Put independent queries of the same KV head/split next to one another in the
 // grid. This does not share loads in LDS; overlapping historical rows may hit L2.
 INK_KERNEL(k_full_attn_chunk) {
-    const auto chunk = arg<FullAttentionArgs>(packed_args);
+    const auto &chunk = arg_view<FullAttentionArgs>(packed_args);
     const uint row = blockIdx.x, sp = blockIdx.y;
     const uint partition = chunk.partition[row];
     const uint nsplit = partition & PARTITION_SPLIT_MASK;
@@ -717,7 +717,7 @@ INK_KERNEL(k_verify_full_attn) {
 }
 #elif defined(INK_SWA_ATTN_ONLY)
 INK_KERNEL(k_swa_attn_chunk) {
-    const auto args = arg<SlidingAttentionArgs>(packed_args);
+    const auto &args = arg_view<SlidingAttentionArgs>(packed_args);
     const auto &chunk = args.chunk;
     const uint row = blockIdx.x, sp = blockIdx.y;
     const uint partition = chunk.partition[row];

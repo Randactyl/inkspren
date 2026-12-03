@@ -571,12 +571,12 @@ __device__ __forceinline__ void tensor_attention(
 
 #ifdef INK_SWA_TENSOR
 INK_TENSOR_KERNEL(k_swa_attn_tensor) {
-    const auto args = arg<SlidingAttentionArgs>(packed_args);
+    const auto &args = arg_view<SlidingAttentionArgs>(packed_args);
     tensor_attention<true>(args.chunk, args.kv_stage_off, PB, A, KV);
 }
 #else
 INK_TENSOR_KERNEL(k_full_attn_tensor) {
-    const auto chunk = arg<FullAttentionArgs>(packed_args);
+    const auto &chunk = arg_view<FullAttentionArgs>(packed_args);
     tensor_attention<false>(chunk, 0, PB, A, KV);
 }
 #endif
