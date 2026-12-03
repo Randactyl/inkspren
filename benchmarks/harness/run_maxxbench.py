@@ -337,6 +337,8 @@ def run_pier_mode(args: argparse.Namespace) -> int:
                 "--ak", "max_tokens=128000",
                 "--ak", f"litellm_model_registry_file={reg_path}",
             ]
+            for pat in args.include:
+                cmd.extend(["--include-task-name", pat])
             print("[maxxbench-pier] launching:\n  " + " ".join(cmd), flush=True)
             rc = subprocess.run(cmd, cwd=str(MAXXBENCH_REPO), env=run_env).returncode
             print(f"[maxxbench-pier] Pier exited with code {rc}", flush=True)
@@ -406,6 +408,7 @@ def main() -> int:
     ap.add_argument("--n-concurrent", type=int, default=4)
     ap.add_argument("--max-turns", type=int, default=150)
     ap.add_argument("--timeout", type=int, default=2400)
+    ap.add_argument("--include", action="append", default=[])
     ap.add_argument("--rebuild-report", action="store_true")
     args = ap.parse_args()
 
