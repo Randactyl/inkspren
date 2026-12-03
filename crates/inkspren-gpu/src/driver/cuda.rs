@@ -178,6 +178,12 @@ pub(crate) fn available_vram_bytes() -> Option<u64> {
     Some(free as u64)
 }
 
+pub(crate) fn multiprocessor_count() -> Option<usize> {
+    let ctx = Context::new(device_ordinal().ok()?).ok()?;
+    let count = ctx.attribute(sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT).ok()?;
+    usize::try_from(count).ok()
+}
+
 #[cfg(test)]
 pub(crate) fn event_is_complete(event: &Event) -> std::result::Result<bool, Error> {
     event.try_is_complete()

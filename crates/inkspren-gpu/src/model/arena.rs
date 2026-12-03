@@ -32,6 +32,11 @@ pub struct Arena {
     pub loopcd_reference: Option<u32>,
     pub max_split: u32,
     pub stride: u32,
+    /// Row-0 attention partials for wide decode splits (offset, splits).
+    #[cfg(feature = "cuda")]
+    pub decode_part: Option<(u32, u32)>,
+    #[cfg(feature = "cuda")]
+    tail_end: u32,
 }
 pub(crate) const N_VEC: usize = 16;
 pub(crate) const ARGMAX_PARTS: usize = 128;
@@ -108,7 +113,32 @@ impl Arena {
             loopcd_reference,
             max_split: max_split as u32,
             stride,
+            #[cfg(feature = "cuda")]
+            decode_part: None,
+            #[cfg(feature = "cuda")]
+            tail_end: 0,
         }
+    }
+
+    /// Reserves `words` after the argmax tail. Its offset is absolute: row r reaches it at
+    /// `offset - r * stride`.
+    #[cfg(feature = "cuda")]
+    fn reserve_tail(&mut self, words: usize) -> u32 {
+        let at = self.allocation_words() as u32;
+        self.tail_end = at + words.next_multiple_of(64) as u32;
+        at
+    }
+
+    #[cfg(feature = "cuda")]
+    pub(crate) fn with_decode_partials(mut self, splits: usize) -> Arena {
+        self.decode_part = Some((self.reserve_tail(NH * splits * (HD + 2)), splits as u32));
+        self
+    }
+
+    /// `offset` past the rows, relative to row `row`.
+    #[cfg(feature = "cuda")]
+    pub(crate) fn tail_at(self, offset: u32, row: usize) -> u32 {
+        offset - row as u32 * self.stride
     }
 
     pub(crate) fn rows(self, rows: Range<usize>) -> Range<usize> {
@@ -117,7 +147,10 @@ impl Arena {
     }
 
     pub(crate) fn allocation_words(self) -> usize {
-        self.amax as usize + 2 * ARGMAX_PARTS
+        let words = self.amax as usize + 2 * ARGMAX_PARTS;
+        #[cfg(feature = "cuda")]
+        let words = words.max(self.tail_end as usize);
+        words
     }
 
     pub fn vec(i: usize) -> u32 {

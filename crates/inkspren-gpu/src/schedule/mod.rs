@@ -63,9 +63,17 @@ const SPLIT_TARGET: usize = 8;
 const TENSOR_QUERY_TILE: usize = 16;
 
 fn split_work(nkeys: usize) -> (usize, usize) {
-    let kps = 32 * nkeys.div_ceil(32 * SPLIT_TARGET);
+    split_into(nkeys, SPLIT_TARGET)
+}
+
+fn split_into(nkeys: usize, target: usize) -> (usize, usize) {
+    let kps = 32 * nkeys.div_ceil(32 * target);
     (kps, nkeys.div_ceil(kps))
 }
+
+/// Keys per split beyond which CUDA decode adds splits, up to the decode partials' capacity.
+#[cfg(feature = "cuda")]
+const DECODE_KEYS_PER_SPLIT: usize = 1024;
 
 fn image_row(images: &[ImageRows], pos: usize) -> Option<(&ImageRows, usize)> {
     images.iter().find_map(|rows| rows.row(pos).map(|row| (rows, row)))
@@ -2070,8 +2078,29 @@ impl<'a> Step<'a> {
         if let Some(meta) = self.whole_meta {
             return self.whole_attention(visit, meta);
         }
+        #[cfg(feature = "cuda")]
+        if let Some(part) = self.ar.decode_part {
+            return self.decode_attention(pos, visit, part);
+        }
         let nsplit = self.attention(pos, visit)?;
         self.attention_combine(nsplit)
+    }
+
+    /// One row's attention over the arena's decode partials, splitting long contexts across
+    /// more CTAs than SPLIT_TARGET.
+    #[cfg(feature = "cuda")]
+    fn decode_attention(&mut self, pos: usize, visit: Visit, (part, splits): (u32, u32)) -> Result<()> {
+        let mut aa = self.attention_args(pos, visit);
+        if aa.nsplit > 1 {
+            let nkeys = aa.nkeys as usize;
+            let target = nkeys.div_ceil(DECODE_KEYS_PER_SPLIT).clamp(SPLIT_TARGET, splits as usize);
+            let (kps, nsplit) = split_into(nkeys, target);
+            aa.kps = kps as u32;
+            aa.nsplit = nsplit as u32;
+        }
+        aa.part_off = self.ar.tail_at(part, self.arena_index);
+        self.go(KernelId::Attn, &aa, (aa.nsplit as usize, NKV, 1), 128)?;
+        self.attention_combine_at(aa.nsplit, aa.part_off)
     }
 
     /// The row-independent half of one visit's attention arguments, with whether the
@@ -2149,9 +2178,13 @@ impl<'a> Step<'a> {
     }
 
     fn attention_combine(&mut self, nsplit: u32) -> Result<()> {
+        self.attention_combine_at(nsplit, self.ar.part)
+    }
+
+    fn attention_combine_at(&mut self, nsplit: u32, part_off: u32) -> Result<()> {
         let ar = self.ar;
         let ca = CombineArgs {
-            part_off: ar.part,
+            part_off,
             nsplit,
             gate_off: ar.gate,
             out_off: ar.attn_g,

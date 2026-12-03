@@ -129,6 +129,12 @@ use self::model::{RuntimeModel, E, NCH, N_SLOT};
 use self::prefill::PrefillPolicy;
 use self::schedule::Step;
 const MAX_SPLIT: usize = 256;
+
+/// Decode attention splits on CUDA: enough for about three CTAs per SM over the KV heads.
+#[cfg(feature = "cuda")]
+fn decode_splits() -> usize {
+    driver::multiprocessor_count().map_or(8, |sms| (3 * sms).div_ceil(model::NKV).max(8))
+}
 use inkspren_core::runtime::{self as cli_runtime, InferenceSession, Stats};
 use inkspren_core::guidance::Guidance;
 use inkspren_core::sampler::Sampler;
@@ -352,6 +358,8 @@ impl Engine {
             prefill_width,
             guidance,
         );
+        #[cfg(feature = "cuda")]
+        let arena = if prefill.is_fast() { arena.with_decode_partials(decode_splits()) } else { arena };
         let cache = Geometry::new(&model, encoding);
         let device = Device::new(
             &model,
