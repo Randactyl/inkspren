@@ -51,6 +51,11 @@ ARMS: dict[str, dict[str, Any]] = {
         "kv_mode": "kv4_sparse",
         "flags": ["--kv4", "sparse"],
     },
+    "kv8_ws3p_tc5": {
+        "label": "KV8 + WS3P + L17-Coda 5.0 (DFlash2 + loop-escape)",
+        "kv_mode": "kv8_auto_sparse",
+        "flags": ["--profile", "ws3p", "--patch", "think-compress:5.0"],
+    },
 }
 
 
@@ -808,8 +813,8 @@ def build_suite_tasks(suite: str, limit: int, longbench_max_chars: int) -> list[
                     },
                     "kind": "mrcr",
                     "integer_only": False,
-                    "max_tokens": 10_000_000,
-                    "temp": 0.0,
+                    "max_tokens": 131_072,
+                    "temp": 1.0,
                     "timeout_s": None,
                 }
             )
