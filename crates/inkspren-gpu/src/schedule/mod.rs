@@ -2877,7 +2877,7 @@ impl<'a> Step<'a> {
                 act_off as u32,
             )?;
         }
-        self.go(KernelId::MoeDown, moe, (E / 4, 1, 1), 64)
+        self.expert_down(moe)
     }
 
     /// Packs `groups` 32-value groups at `in_off` into the arena's Q8 region.
@@ -2897,6 +2897,16 @@ impl<'a> Step<'a> {
             return self.go(KernelId::MoeGuQ8, &args, (FF / 8, TOPK, 1), 128);
         }
         self.go(KernelId::MoeGu, moe, (FF / 4, TOPK, 1), 128)
+    }
+
+    fn expert_down(&mut self, moe: &MoeArgs) -> Result<()> {
+        #[cfg(feature = "cuda")]
+        if let Some(q8) = self.ar.q8.filter(|_| self.device.q8_experts()) {
+            let q8_off = self.quantize_q8_groups(q8, moe.act_off, TOPK * FF / 32)?;
+            let args = super::abi::MoeQ8Args { moe: *moe, q8_off };
+            return self.go(KernelId::MoeDownQ8, &args, (E / 4, 1, 1), 128);
+        }
+        self.go(KernelId::MoeDown, moe, (E / 4, 1, 1), 64)
     }
 
     fn grouped_experts(

@@ -90,6 +90,8 @@ const MODULES: &[(&[u8], &[KernelId])] = &[
             #[cfg(feature = "cuda")]
             KernelId::MoeGuQ8,
             KernelId::MoeDown,
+            #[cfg(feature = "cuda")]
+            KernelId::MoeDownQ8,
             KernelId::MoeGuBatch,
             KernelId::Q4RouteSparse,
             KernelId::MoeDownBatch,

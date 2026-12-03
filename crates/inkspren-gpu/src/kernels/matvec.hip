@@ -932,6 +932,64 @@ INK_KERNEL(k_moe_gu_q8) {
         A[m.act_off + k * FF + blockIdx.x * 8 + tid] = act;
     }
 }
+
+// Q8_0 / Q5_0 down rows of all TOPK experts against the SiTU activation groups, then the
+// post-conv epilogue. Grid (E / 4), 128 threads: four rows per CTA, each lane taking
+// (slot, block, quarter) items of eight values.
+INK_KERNEL(k_moe_down_q8) {
+    using ink_routed_gu::le16;
+    using ink_routed_gu::le32;
+    constexpr uint rows = 4, blocks = FF / 32;
+    const auto a = arg<MoeQ8Args>(packed_args);
+    const MoeArgs &m = a.moe;
+    const uint tid = threadIdx.x, row0 = blockIdx.x * rows;
+    const auto *x = reinterpret_cast<const ActivationGroup *>(A + a.q8_off);
+    const ulong base = ulong(m.dn_hi) << 32 | m.dn_lo;
+    float acc[rows] = {};
+    for (uint item = tid; item < TOPK * blocks * 4; item += blockDim.x) {
+        const uint k = item / (blocks * 4), b = item / 4 % blocks, q = item % 4;
+        const auto &g = x[k * blocks + b].values;
+        const float scale = g.d * A[m.sel_off + TOPK + k];
+        const uchar *rows0 = W + base + ulong(int(A[m.sel_off + k])) * m.dn_expert_bytes
+                           + ulong(row0) * m.dn_row_bytes;
+        if (m.dn_type == 8) {
+            #pragma unroll
+            for (uint r = 0; r < rows; ++r) {
+                const uchar *blk = rows0 + r * m.dn_row_bytes + b * sizeof(block_q8_0);
+                const int dot = ink_dot4_s8(le32(blk + 6 + 8 * q), g.q[2 * q + 1],
+                                            ink_dot4_s8(le32(blk + 2 + 8 * q), g.q[2 * q]));
+                acc[r] += __half2float(__ushort_as_half(ushort(le16(blk)))) * scale * float(dot);
+            }
+        } else {
+            const uint32_t x0 = g.q[q], x1 = g.q[q + 4];
+            const int sum = ink_dot4_s8(0x01010101u, x1, ink_dot4_s8(0x01010101u, x0));
+            // Bit i of h becomes the fifth bit of byte i.
+            const auto high = [](uint32_t h) {
+                return ((h << 4) & 0x10u) | ((h << 11) & 0x1000u) | ((h << 18) & 0x100000u) | ((h << 25) & 0x10000000u);
+            };
+            #pragma unroll
+            for (uint r = 0; r < rows; ++r) {
+                const uchar *blk = rows0 + r * m.dn_row_bytes + b * sizeof(block_q5_0);
+                const uint32_t qh = le32(blk + 2), qs = le32(blk + 6 + 4 * q);
+                const uint32_t v0 = (qs & 0x0f0f0f0fu) | high(qh >> (4 * q));
+                const uint32_t v1 = ((qs >> 4) & 0x0f0f0f0fu) | high(qh >> (4 * q + 16));
+                const int dot = ink_dot4_s8(v1, x1, ink_dot4_s8(v0, x0)) - 16 * sum;
+                acc[r] += __half2float(__ushort_as_half(ushort(le16(blk)))) * scale * float(dot);
+            }
+        }
+    }
+    __shared__ float partial[4][rows];
+    #pragma unroll
+    for (uint r = 0; r < rows; ++r) {
+        const float s = simd_sum(acc[r]);
+        if (tid % 32 == 0) partial[tid / 32][r] = s;
+    }
+    __syncthreads();
+    if (tid < rows) {
+        const float y = partial[0][tid] + partial[1][tid] + partial[2][tid] + partial[3][tid];
+        moe_post(m, PB, A, CS, row0 + tid, y);
+    }
+}
 #endif
 
 INK_KERNEL(k_moe_down) {
