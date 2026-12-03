@@ -532,6 +532,14 @@ impl Engine {
     }
 
     fn start_pager(&mut self, start: usize) -> Result<cache::pager::Pager> {
+        self.start_pager_with_kv4(start, self.pager_policy.kv4)
+    }
+
+    fn start_pager_with_kv4(
+        &mut self,
+        start: usize,
+        kv4: Option<Kv4Selection>,
+    ) -> Result<cache::pager::Pager> {
         let encoding = self.cache.encoding();
         self.device.release_hot_pairs()?;
         self.device
@@ -545,7 +553,7 @@ impl Engine {
             |slot| self.cache.is_full(slot),
             self.pager_policy.page_device_cap,
         )?;
-        if let Some(selection) = self.pager_policy.kv4 {
+        if let Some(selection) = kv4 {
             assert_eq!(start, 0);
             use cache::pager::wht::{Mode, Pool, Selection};
             self.device.load_wht()?;
@@ -573,6 +581,16 @@ impl Engine {
             self.cache.capacities_now()[1]
         );
         Ok(pager)
+    }
+
+    #[cfg(feature = "rocm")]
+    fn start_auto_sparse_at_zero(&mut self, end: usize) -> Result<()> {
+        self.cache.reserve_swa(end, &mut self.device)?;
+        self.pager = Some(self.start_pager_with_kv4(0, Some(Kv4Selection::Sparse))?);
+        eprintln!(
+            "[inkspren] auto-sparse: prompt ({end} rows) exceeds dense KV8; starting WHT KV4 sparse pager at row 0"
+        );
+        Ok(())
     }
 
     fn reset_target(&mut self) -> Result<()> {
@@ -867,7 +885,7 @@ impl Engine {
         let vocab_pad = self.model.output.rows as usize;
         let guidance = self.guidance();
         let wide_splits = if cfg!(feature = "rocm")
-            && self.pager_policy.kv4.is_some()
+            && wht_active
             && !self
                 .pager
                 .as_ref()
@@ -1422,11 +1440,18 @@ impl Session<'_> {
             .checked_add(input.len())
             .ok_or(ScheduleError::PositionOverflow)?;
         self.engine.reserve(end)?;
-        // If this retained turn will require migration, do it while no writes from
-        // the turn exist. The pending token remains outside the committed rows.
+        // If this turn exceeds dense KV8, enter WHT KV4 sparse before try_wide_prefill
+        // so long prompts get wide prefill (w=512..1536) instead of falling back to B256.
         #[cfg(feature = "rocm")]
-        if self.engine.pager_policy.auto_sparse && self.pos >= cache::pager::wht::RECENT_ROWS {
-            self.engine.prepare_range(self.pos, end)?;
+        if self.engine.pager_policy.auto_sparse
+            && self.engine.pager.is_none()
+            && !self.engine.dense_covers(end)
+        {
+            if self.pos == 0 {
+                self.engine.start_auto_sparse_at_zero(end)?;
+            } else if self.pos >= cache::pager::wht::RECENT_ROWS {
+                self.engine.prepare_range(self.pos, end)?;
+            }
         }
         if !self
             .engine
