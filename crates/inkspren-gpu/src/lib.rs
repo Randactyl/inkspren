@@ -868,6 +868,14 @@ impl Engine {
         {
             return Ok(false);
         }
+        #[cfg(feature = "rocm")]
+        if self.pager_policy.auto_sparse
+            && self.pager.is_none()
+            && end == new_ids
+            && !self.dense_covers(end)
+        {
+            self.start_auto_sparse_at_zero(end)?;
+        }
         let wht_active =
             self.pager_policy.kv4.is_some() || self.pager.as_ref().is_some_and(|p| p.wht.is_some());
         let (pager_bytes, wht_plan) = if wht_active {
@@ -1440,18 +1448,11 @@ impl Session<'_> {
             .checked_add(input.len())
             .ok_or(ScheduleError::PositionOverflow)?;
         self.engine.reserve(end)?;
-        // If this turn exceeds dense KV8, enter WHT KV4 sparse before try_wide_prefill
-        // so long prompts get wide prefill (w=512..1536) instead of falling back to B256.
+        // If this retained turn will require migration, do it while no writes from
+        // the turn exist. The pending token remains outside the committed rows.
         #[cfg(feature = "rocm")]
-        if self.engine.pager_policy.auto_sparse
-            && self.engine.pager.is_none()
-            && !self.engine.dense_covers(end)
-        {
-            if self.pos == 0 {
-                self.engine.start_auto_sparse_at_zero(end)?;
-            } else if self.pos >= cache::pager::wht::RECENT_ROWS {
-                self.engine.prepare_range(self.pos, end)?;
-            }
+        if self.engine.pager_policy.auto_sparse && self.pos >= cache::pager::wht::RECENT_ROWS {
+            self.engine.prepare_range(self.pos, end)?;
         }
         if !self
             .engine
