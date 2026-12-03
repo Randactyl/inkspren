@@ -2937,6 +2937,11 @@ impl<'a> Step<'a> {
                     .stage_expert_batch(self.model, self.weight, args, self.ar.logits)?;
             let integer = self.ms_strict_width.is_none()
                 && self.device.q4_integer_gu(self.weight, args, hot)?;
+            #[cfg(all(feature = "cuda", feature = "q4"))]
+            if integer && self.ar.max_split as usize * NH * (HD + 2) >= crate::device::Q4_DOWN_WORDS {
+                self.device.q4_integer_down(self.weight, args, hot)?;
+                return self.post_expert_rows(&args);
+            }
             if let Some(hot) = hot {
                 let hot = super::abi::HotArgs { hot, moe: args };
                 if !integer {

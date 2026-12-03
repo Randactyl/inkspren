@@ -138,3 +138,123 @@ extern "C" __global__ __launch_bounds__(128) void k_q4_route_matrix(const uchar 
     for (uint j = blockIdx.y; j < work.total()[1]; j += gridDim.y)
         matrix(weights, arena, work.quant(), work.perm(), work.tiles()[j], batch, args.hot, staged);
 }
+
+#if defined(__CUDACC__)
+// Grid (down_groups / 16, tokens), 128 threads: the SiTU activation of every assignment as groups.
+extern "C" __global__ __launch_bounds__(128) void k_q4_route_down_quantize(float *arena, MoeBatchArgs batch) {
+    const uint g = blockIdx.x * 16 + threadIdx.x / 8;
+    float *token = batch.arena(arena, blockIdx.y);
+    auto *out = reinterpret_cast<ActivationGroup *>(token + batch.sum_off + TOPK * E);
+    quantize_group(token + batch.moe.act_off + 32 * g, out[g], threadIdx.x % 8);
+}
+
+namespace {
+constexpr uint down_rows = 32, down_blocks = FF / 32;
+
+// Q8_0 or Q5_0 block b of one down row against the staged groups of `count` assignments.
+template <uint Type>
+__device__ __forceinline__ void down_block(const uchar *row, uint b, const ActivationGroup (&x)[columns][down_blocks],
+    uint count, float (&acc)[columns]) {
+    uint32_t lo[4], hi[4];
+    const uchar *blk = row + b * (Type == 8 ? 34 : 22);
+    const float d = __half2float(__ushort_as_half(ushort(le16(blk))));
+    if constexpr (Type == 8) {
+        #pragma unroll
+        for (uint i = 0; i < 4; ++i) {
+            lo[i] = le32(blk + 2 + 4 * i);
+            hi[i] = le32(blk + 18 + 4 * i);
+        }
+    } else {
+        // Bit i of h becomes the fifth bit of byte i.
+        const auto high = [](uint32_t h) {
+            return ((h << 4) & 0x10u) | ((h << 11) & 0x1000u) | ((h << 18) & 0x100000u) | ((h << 25) & 0x10000000u);
+        };
+        const uint32_t qh = le32(blk + 2);
+        #pragma unroll
+        for (uint i = 0; i < 4; ++i) {
+            const uint32_t qs = le32(blk + 6 + 4 * i);
+            lo[i] = (qs & 0x0f0f0f0fu) | high(qh >> (4 * i));
+            hi[i] = ((qs >> 4) & 0x0f0f0f0fu) | high(qh >> (4 * i + 16));
+        }
+    }
+    #pragma unroll
+    for (uint c = 0; c < columns; ++c) {
+        if (c >= count) break;
+        const auto &g = x[c][b];
+        int dot = Type == 8 ? 0 : -16 * g.sum;
+        #pragma unroll
+        for (uint i = 0; i < 4; ++i) {
+            dot = ink_dot4_s8(lo[i], g.values.q[i], dot);
+            dot = ink_dot4_s8(hi[i], g.values.q[i + 4], dot);
+        }
+        acc[c] += d * g.values.d * float(dot);
+    }
+}
+
+// One expert's down rows row0.. for up to `columns` assignments, weighted into their planes.
+__device__ __forceinline__ void route_down(const uchar *weights, float *arena, const uint *assignments,
+    uint expert, uint count, MoeBatchArgs batch, const HotWeights &hot,
+    ActivationGroup (&x)[columns][down_blocks]) {
+    const auto &m = batch.moe;
+    const uint tid = threadIdx.x, row = blockIdx.x * down_rows + tid / 4, quarter = tid % 4;
+    for (uint n = tid; n < count * down_blocks * 10 / 4; n += blockDim.x) {
+        const uint c = n / (down_blocks * 10 / 4), word = n % (down_blocks * 10 / 4);
+        const uint a = assignments[c];
+        const auto *src = reinterpret_cast<const uint4 *>(batch.arena(arena, a / TOPK) + batch.sum_off + TOPK * E
+                                                          + a % TOPK * down_blocks * 10);
+        reinterpret_cast<uint4 *>(x[c])[word] = src[word];
+    }
+    __syncthreads();
+    const ulong base = (ulong(m.dn_hi) << 32 | m.dn_lo) + ulong(expert) * m.dn_expert_bytes;
+    const uchar *w = hot.expert(weights + base, expert, m.dn_expert_bytes, hot.dn_lo, hot.dn_hi)
+                   + ulong(row) * m.dn_row_bytes;
+    float acc[columns] = {};
+    for (uint b = quarter; b < down_blocks; b += 4) {
+        if (m.dn_type == 8) down_block<8>(w, b, x, count, acc);
+        else down_block<6>(w, b, x, count, acc);
+    }
+    #pragma unroll
+    for (uint c = 0; c < columns; ++c) {
+        if (c >= count) break;
+        float y = acc[c];
+        y += ink_subwarp_xor<4>(y, 2);
+        y += ink_subwarp_xor<4>(y, 1);
+        if (quarter == 0) {
+            float *token = batch.arena(arena, assignments[c] / TOPK);
+            const uint slot = assignments[c] % TOPK;
+            token[batch.sum_off + slot * E + row] = token[m.sel_off + TOPK + slot] * y;
+        }
+    }
+    __syncthreads();
+}
+} // namespace
+
+// Grid (E / down_rows, jobs), 128 threads: the busy tiles of k_q4_route_plan, then each sparse
+// assignment as a one-column job.
+extern "C" __global__ __launch_bounds__(128) void k_q4_route_down(const uchar *weights, float *arena,
+    HotArgs<MoeBatchArgs> args, uint *scratch) {
+    const auto &batch = args.moe;
+    const Scratch work{scratch, batch.token_count};
+    __shared__ ActivationGroup staged[columns][down_blocks];
+    const uint tiles = work.total()[1], jobs = tiles + work.total()[0];
+    for (uint j = blockIdx.y; j < jobs; j += gridDim.y) {
+        if (j < tiles) {
+            const Tile tile = work.tiles()[j];
+            route_down(weights, arena, work.perm() + tile.first, tile.expert, tile.count, batch, args.hot, staged);
+        } else {
+            const uint *a = work.sparse() + (j - tiles);
+            route_down(weights, arena, a, expert_of(arena, batch, *a), 1, batch, args.hot, staged);
+        }
+    }
+}
+
+// Grid (E / 128, tokens), 128 threads: plane 0 becomes the sum of the TOPK planes.
+extern "C" __global__ __launch_bounds__(128) void k_q4_route_down_sum(float *arena, MoeBatchArgs batch) {
+    float *planes = batch.arena(arena, blockIdx.y) + batch.sum_off;
+    const uint row = blockIdx.x * 128 + threadIdx.x;
+    float sum = 0.0f;
+    #pragma unroll
+    for (uint k = 0; k < TOPK; ++k) sum += planes[k * E + row];
+    planes[row] = sum;
+}
+#endif

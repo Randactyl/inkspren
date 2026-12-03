@@ -39,6 +39,8 @@ pub(super) mod whole_decode;
 pub(super) mod draft_taps;
 #[cfg(feature = "q4")]
 use q4_integer::{q4_integer_enabled, q4_integer_words, Q4Integer};
+#[cfg(all(feature = "cuda", feature = "q4"))]
+pub(crate) use q4_integer::Q4_DOWN_WORDS;
 
 const GIB: usize = 1 << 30;
 const RESERVE: usize = 2 * GIB;
@@ -1434,6 +1436,30 @@ impl Device {
         };
         gu.submit(&self.stream, self.weights.get(layer), act, args, scratch)?;
         Ok(true)
+    }
+
+    /// Runs the down projection over the plan the last `q4_integer_gu` left; only valid right
+    /// after it returned true for the same batch.
+    #[cfg(all(feature = "cuda", feature = "q4"))]
+    pub(super) fn q4_integer_down(
+        &mut self,
+        layer: usize,
+        batch: super::abi::MoeBatchArgs,
+        hot: Option<[u32; 8]>,
+    ) -> Result<()> {
+        let gu = self.q4_integer.as_mut().expect("q4_integer_gu ran this batch");
+        let (act, scratch) = match &mut self.wide {
+            Some(wide) => (
+                wide.act.buffer_mut(),
+                wide.q4_scratch.as_mut().map(DedicatedBuffer::buffer_mut),
+            ),
+            None => (&mut self.act, None),
+        };
+        let args = super::abi::HotArgs {
+            hot: hot.unwrap_or_default(),
+            moe: batch,
+        };
+        gu.submit_down(&self.stream, self.weights.get(layer), act, args, scratch)
     }
 
     #[cfg(not(feature = "q4"))]

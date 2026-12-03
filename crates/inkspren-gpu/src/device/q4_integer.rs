@@ -27,9 +27,16 @@ pub(super) struct Q4Integer {
     pack: Function,
     sparse: Function,
     matrix: Function,
+    #[cfg(feature = "cuda")]
+    down: [Function; 3],
     narrow: Option<Buffer<u32>>,
     narrow_width: usize,
 }
+
+/// Token-local words the grouped down needs at `sum_off`: TOPK output planes, then the SiTU
+/// activation as packed groups (routed_q4_scratch.h).
+#[cfg(feature = "cuda")]
+pub(crate) const Q4_DOWN_WORDS: usize = TOPK * E + TOPK * FF / 32 * 10;
 
 impl Q4Integer {
     pub(super) fn new(ctx: &Arc<Context>, sparse: &Function, narrow_width: usize) -> Result<Self> {
@@ -42,9 +49,31 @@ impl Q4Integer {
             pack: module.load_function("k_q4_route_quantize")?,
             sparse: sparse.clone(),
             matrix: module.load_function("k_q4_route_matrix")?,
+            #[cfg(feature = "cuda")]
+            down: [
+                module.load_function("k_q4_route_down_quantize")?,
+                module.load_function("k_q4_route_down")?,
+                module.load_function("k_q4_route_down_sum")?,
+            ],
             narrow: None,
             narrow_width,
         })
+    }
+
+    // The planner and packer publish every live word before it is read.
+    fn scratch<'a>(
+        narrow: &'a mut Option<Buffer<u32>>,
+        narrow_width: usize,
+        stream: &Arc<Stream>,
+        wide: Option<&'a mut Buffer<u32>>,
+    ) -> Result<&'a mut Buffer<u32>> {
+        if let Some(wide) = wide {
+            return Ok(wide);
+        }
+        if narrow.is_none() {
+            *narrow = Some(unsafe { stream.alloc(q4_integer_words(narrow_width))? });
+        }
+        Ok(narrow.as_mut().unwrap())
     }
 
     pub(super) fn submit(
@@ -57,17 +86,7 @@ impl Q4Integer {
     ) -> Result<()> {
         let batch = args.moe;
         let count = batch.token_count as usize;
-        let scratch = match wide {
-            Some(wide) => wide,
-            None => {
-                if self.narrow.is_none() {
-                    // The planner and packer publish every live word before it is read.
-                    self.narrow =
-                        Some(unsafe { stream.alloc(q4_integer_words(self.narrow_width))? });
-                }
-                self.narrow.as_mut().unwrap()
-            }
-        };
+        let scratch = Self::scratch(&mut self.narrow, self.narrow_width, stream, wide)?;
         assert!(q4_integer_words(count) <= scratch.len());
         assert!(batch.arena_base as usize + batch.arena_stride as usize <= act.len());
         let config = |x, y, threads| LaunchConfig {
@@ -103,6 +122,50 @@ impl Q4Integer {
                 .arg(&args)
                 .arg(scratch)
                 .launch(config((FF / 64) as u32, count.min(128) as u32, 128))?;
+        }
+        Ok(())
+    }
+
+    /// Down projection over the plan `submit` left in the same scratch: busy experts' tiles
+    /// and each sparse assignment read their down rows once per job, not once per token.
+    #[cfg(feature = "cuda")]
+    pub(super) fn submit_down(
+        &mut self,
+        stream: &Arc<Stream>,
+        weights: &Buffer<u8>,
+        act: &mut Buffer<f32>,
+        args: HotArgs<MoeBatchArgs>,
+        wide: Option<&mut Buffer<u32>>,
+    ) -> Result<()> {
+        let batch = args.moe;
+        let count = batch.token_count as usize;
+        let [quantize, down, sum] = &self.down;
+        let scratch = Self::scratch(&mut self.narrow, self.narrow_width, stream, wide)?;
+        assert!(q4_integer_words(count) <= scratch.len());
+        assert!(batch.arena_base as usize + batch.arena_stride as usize <= act.len());
+        let config = |x, y| LaunchConfig {
+            grid_dim: (x, y, 1),
+            block_dim: (128, 1, 1),
+            shared_mem_bytes: 0,
+        };
+        unsafe {
+            stream
+                .launch_builder(quantize)
+                .arg(&mut *act)
+                .arg(&batch)
+                .launch(config((TOPK * FF / 32 / 16) as u32, count as u32))?;
+            stream
+                .launch_builder(down)
+                .arg(weights)
+                .arg(&mut *act)
+                .arg(&args)
+                .arg(scratch)
+                .launch(config((E / 32) as u32, (count * TOPK).min(512) as u32))?;
+            stream
+                .launch_builder(sum)
+                .arg(act)
+                .arg(&batch)
+                .launch(config((E / 128) as u32, count as u32))?;
         }
         Ok(())
     }

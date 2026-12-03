@@ -19,6 +19,12 @@ struct Scratch {
     __device__ ActivationGroup *quant() const { return reinterpret_cast<ActivationGroup *>(tiles() + tokens); }
 };
 
+// Grouped down (CUDA): per token, TOPK weighted output planes of E words at sum_off, then the
+// SiTU activation as TOPK * FF / 32 groups. The planes fold into plane 0, the expert sum.
+constexpr uint32_t down_groups = TOPK * FF / 32;
+constexpr uint32_t down_scratch_words = TOPK * E + down_groups * 10;
+static_assert(sizeof(ActivationGroup) == 40);
+
 // Eight lanes quantize one 32-value group; part is the lane's index among them.
 __device__ __forceinline__ void quantize_group(const float *group_start, ActivationGroup &out, uint32_t part) {
     const uint32_t packed = ink_routed_gu::quantize_q8_part(group_start, out.values, part);
