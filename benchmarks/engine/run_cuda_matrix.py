@@ -8,6 +8,11 @@ only swaps the arms. KV8, KV4 sparse and the DFlash2/DSpark drafters are ROCm-on
 patches. The default arm keeps the ROCm name `fp16_exact` so the needle suite (which
 runs only for the ROCm KV arms) covers it.
 
+`host.git_rev` names the build that was measured, not the checkout the runner runs
+from: it comes from --bin-rev, else from the git checkout holding --bin (true for
+target/release builds). When the two differ, the runner's own checkout is kept as
+`host.runner_git_rev`.
+
 Every record gets an `nvidia-smi` snapshot under `host.gpu` (board, driver, vBIOS,
 power limit vs default, max/current clocks, temperature). The runner refuses to start
 on a non-default power limit or with other processes holding GPU memory unless told to.
@@ -76,6 +81,17 @@ def gpu_snapshot() -> dict[str, Any]:
     }
 
 
+def binary_rev(bin_path: Path) -> str:
+    """Short git rev of the checkout that holds bin_path, or "unknown"."""
+    try:
+        return subprocess.check_output(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=bin_path.resolve().parent, stderr=subprocess.DEVNULL, text=True,
+        ).strip() or "unknown"
+    except (OSError, subprocess.CalledProcessError):
+        return "unknown"
+
+
 def other_gpu_processes() -> list[str]:
     out = subprocess.run(
         ["nvidia-smi", "--query-compute-apps=pid,process_name,used_memory", "--format=csv,noheader,nounits"],
@@ -92,6 +108,7 @@ def other_gpu_processes() -> list[str]:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--bin", type=Path, default=rm.REPO_ROOT / "target" / "release" / "inkspren")
+    ap.add_argument("--bin-rev", help="git rev the binary was built from (default: rev of the checkout holding --bin)")
     ap.add_argument("--model", default="iq3")
     ap.add_argument("--suites", nargs="+", default=["decode", "prefill", "needle"],
                     choices=["decode", "prefill", "needle", "writing"])
@@ -109,6 +126,8 @@ def main() -> int:
 
     if not args.bin.exists():
         sys.exit(f"binary not found: {args.bin}")
+    bin_rev = args.bin_rev or binary_rev(args.bin)
+    print(f"[bin] {args.bin} @ {bin_rev}", flush=True)
     gpu = gpu_snapshot()
     if not gpu:
         sys.exit("nvidia-smi not available; this runner is for CUDA hosts")
@@ -118,12 +137,17 @@ def main() -> int:
     if (busy := other_gpu_processes()) and not args.allow_busy_gpu:
         sys.exit("other GPU processes hold VRAM: " + "; ".join(busy) + " (use --allow-busy-gpu)")
 
-    # Reuse the ROCm drivers with CUDA arms and a GPU snapshot on every record.
+    # Reuse the ROCm drivers with CUDA arms, the measured build's rev and a GPU snapshot
+    # on every record.
     rm.DEFAULT_ARMS = cuda_arms(args.model)
     make_record = rm.make_record
 
     def make_record_with_gpu(**kwargs: Any) -> dict[str, Any]:
         rec = make_record(**kwargs)
+        runner_rev = rec["host"]["git_rev"]
+        rec["host"]["git_rev"] = bin_rev
+        if runner_rev != bin_rev:
+            rec["host"]["runner_git_rev"] = runner_rev
         rec["host"]["gpu"] = gpu_snapshot()
         return rec
 
